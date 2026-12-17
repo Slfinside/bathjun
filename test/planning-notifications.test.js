@@ -5,8 +5,9 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomBytes,createECDH} from 'node:crypto';
-import {createApp} from '../src/app.js';
-import {DEFAULT_SCHEDULE,validateSchedule} from '../src/server-settings.js';
+import {createApp} from '../test-support/legacy-schedule.js';
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
+import { validateSchedule } from "../src/server-settings.js";
 import {bathCalendar} from '../src/bath-calendar.js';
 const at=value=>new Date(value+'+09:00');
 async function fixture(t,{subscribe=true}={}) {

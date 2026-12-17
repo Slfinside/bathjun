@@ -22,26 +22,33 @@ internal static class AutomaticUpdateTest {
     }
     static void Main(){
         var json=new JavaScriptSerializer();string releases=json.Serialize(new[]{Release("1.3.0"),Release("2.0.0-rc2",true),Release("2.0.0")});
-        object stable=Call("Select",releases,"1.3.0",false);if((Version)stable.GetType().GetField("version").GetValue(stable)!=new Version(2,0,0,65535))throw new Exception("Stable update selection failed");
-        object rc=Call("Select",json.Serialize(new[]{Release("2.0.0-rc2",true)}),"2.0.0-rc",false);if(rc==null)throw new Exception("RC updates excluded");
-        if(Call("Select",json.Serialize(new[]{Release("2.0.0-rc2",true)}),"1.3.0",false)!=null)throw new Exception("Stable installs opted into preview");
-        if(Call("Select",json.Serialize(new[]{Release("2.0.0-beta2",true)}),"2.0.0-beta1",false)==null)throw new Exception("Beta updates excluded");
-        if(Call("Select",json.Serialize(new[]{Release("2.0.0-rc",true)}),"2.0.0-beta1",false)==null)throw new Exception("Beta to RC updates excluded");
-        if(Call("Select",json.Serialize(new[]{Release("2.0.0-beta1",true)}),"1.3.0",false)!=null)throw new Exception("Stable installs opted into beta");
         foreach(bool portable in new[]{false,true}){
             string promotion=json.Serialize(new[]{Release("2.1.0-beta4",true,portable),Release("2.1.0",false,portable)});
-            foreach(string installed in new[]{"2.0.2","2.1.0-beta4"}){
-                object next=Call("Select",promotion,installed,portable);if(next==null||(Version)next.GetType().GetField("version").GetValue(next)!=new Version(2,1,0,65535))throw new Exception("Stable 2.1.0 promotion failed: "+installed);
+            foreach(bool includePrereleases in new[]{false,true}){
+                foreach(string installed in new[]{"2.0.2","2.1.0-beta4","2.1.0-rc"}){
+                    object next=Call("Select",promotion,installed,portable,includePrereleases);
+                    if(next==null||(Version)next.GetType().GetField("version").GetValue(next)!=new Version(2,1,0,65535))throw new Exception("Stable 2.1.0 promotion failed: "+installed);
+                }
+                if(Call("Select",promotion,"2.1.0",portable,includePrereleases)!=null)throw new Exception("Equal version treated as upgrade");
             }
-            if(Call("Select",promotion,"2.1.0",portable)!=null)throw new Exception("Stable 2.1.0 was offered an equal version or downgraded to beta4");
-            if(Call("Select",json.Serialize(new[]{Release("3.0.0-beta1",true,portable)}),"2.1.0",portable)!=null)throw new Exception("Stable 2.1.0 opted into a future beta");
+            string betas=json.Serialize(new[]{Release("3.0.0-beta2",true,portable)});
+            foreach(string installed in new[]{"2.1.0","3.0.0-beta1"}){
+                if(Call("Select",betas,installed,portable,false)!=null)throw new Exception("Beta offered with previews disabled");
+                if(Call("Select",betas,installed,portable,true)==null)throw new Exception("Beta excluded with previews enabled");
+            }
+            string candidates=json.Serialize(new[]{Release("3.0.0-beta2",true,portable),Release("3.0.0-rc",false,portable),Release("4.0.0",true,portable)});
+            if(Call("Select",candidates,"3.0.0-beta1",portable,false)!=null)throw new Exception("Preview tag or GitHub prerelease flag ignored");
+            if(Call("Select",json.Serialize(new[]{Release("3.0.0-rc",true,portable)}),"3.0.0-beta2",portable,true)==null)throw new Exception("Beta to RC update excluded");
+            if(Call("Select",promotion,"3.0.0-beta1",portable,false)!=null)throw new Exception("Disabling previews downgraded the installed beta");
         }
-        if(Call("Select",releases,"2.0.0",false)!=null)throw new Exception("Equal version treated as upgrade");
-        if(Call("Select",json.Serialize(new[]{Release("2.0.0",false,true)}),"1.3.0",true)==null)throw new Exception("Portable update selection failed");
-        Rejected("Select",releases.Replace("https://github.com/Slfinside/bathjun/releases/download/","https://example.test/"),"1.3.0",false);
-        Rejected("Select","[{\"tag_name\":\"v2.0.0\",\"assets\":[]}]","1.3.0",false);
+        Rejected("Select",releases.Replace("https://github.com/Slfinside/bathjun/releases/download/","https://example.test/"),"1.3.0",false,false);
+        Rejected("Select","[{\"tag_name\":\"v2.0.0\",\"assets\":[]}]","1.3.0",false,false);
         foreach(string address in new[]{"http://github.com/a","https://github.com.evil.test/a","https://user@github.com/a","https://github.com:8443/a","file:///tmp/a"})if((bool)Call("Allowed",new Uri(address)))throw new Exception("Untrusted redirect allowed");
         var schedule=new AutomaticUpdatePreferences();var due=typeof(AutomaticUpdatePreferences).GetMethod("Due",BindingFlags.Instance|BindingFlags.NonPublic);var morning=new DateTime(2026,11,5,4,0,0);
+        var saved=json.Deserialize<AutomaticUpdatePreferences>("{\"enabled\":false,\"minute\":360,\"checkedDay\":\"2026-11-04\"}");
+        if(schedule.includePrereleases||saved.includePrereleases||saved.enabled||saved.minute!=360||saved.checkedDay!="2026-11-04")throw new Exception("Existing update preferences were not preserved");
+        saved.includePrereleases=true;
+        if(!json.Deserialize<AutomaticUpdatePreferences>(json.Serialize(saved)).includePrereleases)throw new Exception("Preview opt-in was not persisted");
         if((bool)due.Invoke(schedule,new object[]{morning.AddMinutes(-1)})||!(bool)due.Invoke(schedule,new object[]{morning}))throw new Exception("Automatic update time is wrong");
         schedule.checkedDay="2026-11-05";if((bool)due.Invoke(schedule,new object[]{morning}))throw new Exception("Checked twice on the same day");schedule.checkedDay=null;schedule.enabled=false;if((bool)due.Invoke(schedule,new object[]{morning}))throw new Exception("Disabled scheduler ran");
         string folder=Path.Combine(Path.GetTempPath(),"bathjun-update-test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);

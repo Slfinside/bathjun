@@ -36,6 +36,17 @@ export function quarterTicks(start, end) {
   return result;
 }
 
+export function scheduleLanes(entries) {
+  const ends = [];
+  const lanes = entries.map(entry => {
+    let lane = ends.findIndex(end => end <= entry.start);
+    if (lane < 0) lane = ends.length;
+    ends[lane] = entry.end;
+    return lane;
+  });
+  return { lanes, count: ends.length };
+}
+
 function tentativeSegments(bookings, wishes, start, end) {
   const entries = [
     ...bookings.map((booking) => ({

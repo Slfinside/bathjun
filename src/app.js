@@ -29,6 +29,9 @@ import { createAdminData } from "./admin-data.js";
 import { createBookingReminders } from "./booking-reminders.js";
 import { createPasskeys } from "./passkeys.js";
 import { createServerSettings } from "./server-settings.js";
+import { createPriorityBookings } from "./priority-bookings.js";
+import { createWeeklyBathSummary } from "./weekly-bath-summary.js";
+import { createServerManagement } from "./server-management.js";
 import { shiftDay, bathCalendar } from "./bath-calendar.js";
 import { requestUrl } from "./request-url.js";
 import {
@@ -47,6 +50,8 @@ const fail = (status, message) => {
 
 export function createApp({
   database = ":memory:",
+  managementDirectory,
+  initialSchedule,
   now = () => new Date(),
   requireFamily = true,
   deliverPush = sendPush,
@@ -201,12 +206,14 @@ export function createApp({
     }catch(error){db.exec("ROLLBACK");throw error;}
   }
   const enqueueTurn = (day, previous = null, onlyEndpoint = null) => {
-    advanceWishes(day);
+    const priority = scheduleForDay(day).priorityBookings;
+    if (priority) priorityBookings.settle(day);
+    else advanceWishes(day);
     reminders.syncDay(day);
     completionReminders.syncDay(day);
     timeSelection.sync();
     const next = currentTurn(day);
-    if (!next || next === previous || day>currentTime().today || !getNotificationPreferences(db,next).reservationTurn) {onNotificationQueued();return;}
+    if (priority || !next || next === previous || day>currentTime().today || !getNotificationPreferences(db,next).reservationTurn) {onNotificationQueued();return;}
     const subscriptions = db
       .prepare(
         "SELECT p.endpoint FROM push_subscriptions p JOIN sessions s ON p.session_hash=s.token_hash WHERE p.member_id=? AND s.expires>?",
@@ -246,7 +253,7 @@ export function createApp({
         if (!job) continue;
         if (
           job.expires <= now().getTime() ||
-          currentTurn(job.day) !== job.member_id || !getNotificationPreferences(db,job.member_id).reservationTurn
+          scheduleForDay(job.day).priorityBookings || currentTurn(job.day) !== job.member_id || !getNotificationPreferences(db,job.member_id).reservationTurn
         ) {
           db.prepare("DELETE FROM notification_queue WHERE id=?").run(job.id);
           continue;
@@ -352,7 +359,7 @@ export function createApp({
   for (const [name,type] of [["emoji","TEXT"],["color","TEXT"]])
     if (!db.prepare("PRAGMA table_info(members)").all().some(column=>column.name===name))
       db.exec(`ALTER TABLE members ADD COLUMN ${name} ${type}`);
-  const serverSettings = createServerSettings(db, now);
+  const serverSettings = createServerSettings(db, now, initialSchedule);
   if (!db.prepare("PRAGMA table_info(wishes)").all().some(column=>column.name==="revision")) {
     db.exec("ALTER TABLE wishes ADD COLUMN revision TEXT NOT NULL DEFAULT ''; UPDATE wishes SET revision=lower(hex(randomblob(16)))");
   }
@@ -361,7 +368,8 @@ export function createApp({
     db.exec("ALTER TABLE bookings ADD COLUMN auto_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(auto_confirmed IN (0,1))");
 
   if (!db.prepare("PRAGMA table_info(bookings)").all().some(column=>column.name==="auto_revision"))db.exec("ALTER TABLE bookings ADD COLUMN auto_revision TEXT");
-  const wishNotifications=createWishNotifications({db,now,deliverPush,familyConfig,onQueued:onNotificationQueued,isClosed:()=>closed,currentTurn});
+  const wishNotifications=createWishNotifications({db,now,deliverPush,familyConfig,onQueued:onNotificationQueued,isClosed:()=>closed,currentTurn,
+    usesPriority:day=>serverSettings.scheduleForDay(day).priorityBookings});
   const autoStandby=createAutoStandby(db,(day,member)=>autoWishes.standbyForDay(day,member));
   const scheduleForDay = serverSettings.scheduleForDay;
   const rewards=createRewards({db,now,scheduleForDay});
@@ -370,21 +378,29 @@ export function createApp({
   const nudges=createNudges({db,now,deliverPush,familyConfig,onQueued:onNotificationQueued,isClosed:()=>closed,currentTurn,isDayOpen:day=>day<=currentTime().today&&slotDate(day,scheduleForDay(day).bathEnd)>now()&&bookingOpensAt(day)<=now().getTime()});
   const currentTime = () => bathCalendar(now());
   const bookingOpensAt = day => slotDate(day,0).getTime();
-  const autoWishes=createAutoWishes({db,now,scheduleForDay,currentTurn,onRejected:wish=>wishNotifications.record(wish,"wishUnconfirmed")});
+  const autoWishes=createAutoWishes({db,now,scheduleForDay,currentTurn,
+    readyPriority:day=>priorityBookings.readyAutomatic(day),
+    onRejected:wish=>wishNotifications.record(wish,"wishUnconfirmed")});
   migrateDurationOnlyWishes(db);
-  const timeSelection=createTimeSelectionNotifications({db,now,scheduleForDay,nightDeadline:serverSettings.nightDeadline,deliverPush,familyConfig,isClosed:()=>closed});
+  const timeSelection=createTimeSelectionNotifications({db,now,scheduleForDay,nightDeadline:day=>scheduleForDay(day).morningStart ?? serverSettings.nightDeadline(),deliverPush,familyConfig,isClosed:()=>closed});
 
   const announcements=createAnnouncements({db,now,onChanged:onNotificationQueued});
   const unreserved=createUnreservedBaths({db,now,scheduleForDay,transaction:rewards.transaction,onCompleted:rewards.recordUnreservedSuccess,clientReportsAllowed:()=>clientReportsAllowed(rewards.settings())});
   const rebooking=createRebooking({db,now,scheduleForDay,rewardSettings:rewards.settings});
   const wishStarts=createWishStarts({db,now,scheduleForDay,rewards,notifications:wishNotifications,currentTurn,prepareDay:day=>ensureFixedDraw(day),onSettled:(day,previous)=>enqueueTurn(day,previous)});
+  const priorityBookings=createPriorityBookings({db,now,scheduleForDay,rewards,notifications:wishNotifications,
+    autoWishes,reservationOrder,overlapsAdjacentDay});
+  const bathSummary=createWeeklyBathSummary({db,now,scheduleForDay,
+    nightDeadline:day=>scheduleForDay(day).morningStart ?? serverSettings.nightDeadline()});
+  const serverManagement=createServerManagement(managementDirectory);
+  const isAdministrator=member=>db.prepare("SELECT 1 FROM members WHERE id=? AND active=1 AND administrator=1").get(member) !== undefined;
   function processAutoWishes() {
     const time=currentTime();
     for(const day of [time.yesterday,time.today]) {
       if(slotDate(day,scheduleForDay(day).bathEnd)<=now())continue;
       if(day===time.today && scheduleForDay(day).orderMode==="fixed" && autoWishes.hasPlans(day) && !db.prepare("SELECT 1 FROM draws WHERE day=?").get(day))ensureFixedDraw(day);
       const previous=currentTurn(day);
-      if(previous && autoWishes.hasPlans(day))enqueueTurn(day,previous);
+      if((previous || scheduleForDay(day).priorityBookings) && autoWishes.hasPlans(day))enqueueTurn(day,previous);
     }
   }
 
@@ -537,7 +553,7 @@ export function createApp({
           size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > (url.pathname.startsWith("/api/passkey/") ? 65536 : 8192))
+          if (size > (url.pathname.startsWith("/api/passkey/") || url.pathname==="/api/server-admin/announcement" ? 131072 : 8192))
             fail(413, "送信データが大きすぎます。");
           chunks.push(chunk);
         }
@@ -776,6 +792,29 @@ export function createApp({
         res.writeHead(200,{'Content-Type':picture.image_type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(picture.image);
       }
       if(req.method==='GET'&&url.pathname==='/api/announcements')return send(200,announcements.get(url.searchParams.get('id'),me.id));
+      if(req.method==='GET'&&url.pathname==='/api/bath-summary')return send(200,bathSummary.get(url.searchParams.get("week")));
+      if(url.pathname.startsWith("/api/server-admin/")){
+        if(!isAdministrator(me.id))fail(403,"管理者権限が必要です。");
+        const operation=url.pathname.slice("/api/server-admin/".length);
+        if(req.method==="GET"&&operation==="settings")return send(200,{
+          settings:application.getServerSettings(), items:rewards.admin(), announcements:announcements.admin(),
+          updates:serverManagement.getUpdates(), dashboard:serverManagement.getDashboard(),
+        });
+        if(req.method==="POST"){
+          if(operation==="settings")return send(200,application.saveServerSettings(body,false));
+          if(operation==="item-settings")return send(200,application.saveRewardSettings(body));
+          if(operation==="distribute")return send(200,rewards.distribute(body));
+          if(operation==="announcement")return send(200,announcements.save({
+            ...body, pages:Array.isArray(body.pages) ? body.pages.map(page=>page&&({
+              id:page.id,title:page.title,text:page.text,removeImage:page.removeImage,
+            })) : null,
+          }));
+          if(operation==="announcement-archive")return send(200,announcements.archive(body));
+          if(operation==="updates")return send(200,serverManagement.setUpdates(body));
+          if(operation==="dashboard")return send(200,serverManagement.setDashboard(body));
+        }
+        fail(404,"管理画面の操作が見つかりません。");
+      }
       if(req.method==='POST'&&url.pathname==='/api/announcements/seen')return send(200,announcements.seen(me.id,body));
       if (req.method === "GET" && (url.pathname === "/api/state" || bootstrap)) {
         const time = currentTime();
@@ -805,6 +844,8 @@ export function createApp({
             )
             .get(me.id).n,
           settings: scheduleForDay(day),
+          bathSummaryEnabled: bathSummary.preferences().enabled,
+          administrator: isAdministrator(me.id),
           members: allMembers(false),
           day,
           ...time,
@@ -827,7 +868,7 @@ export function createApp({
             .map((row) => row.member_id),
           wishes: db
             .prepare(
-              "SELECT member_id AS memberId,start,duration,note,ticket,displaced,automatic,revision FROM wishes WHERE day=? ORDER BY start,member_id",
+              "SELECT member_id AS memberId,start,duration,note,ticket,displaced,automatic,revision,reservation_requested AS reservationRequested FROM wishes WHERE day=? ORDER BY start,member_id",
             )
             .all(day),
           bookings: db
@@ -858,7 +899,9 @@ export function createApp({
         return send(200, { ok: true });
       }
       if(req.method==="POST"&&url.pathname==="/api/nudge"){
-        const day=validDay(body.day);enqueueTurn(day,currentTurn(day));
+        const day=validDay(body.day);
+        if(scheduleForDay(day).priorityBookings)fail(409,"この日は順番待ちがありません。");
+        enqueueTurn(day,currentTurn(day));
         return send(200,nudges.request(day,me.id,body.memberId));
       }
       if (req.method === "POST" && url.pathname === "/api/draw") {
@@ -957,7 +1000,7 @@ export function createApp({
           fail(409, "予約済みです。時間の変更は自分の予約から行ってください。");
         const selectedTicket=rewards.ticket(body.ticket);if(selectedTicket==='skip')fail(400,'順番抜かしは予約を確定するときに使用してください。');
         db.prepare(
-          "INSERT INTO wishes(day,member_id,start,duration,note,revision,ticket,displaced) VALUES(?,?,?,?,?,?,?,0) ON CONFLICT(day,member_id) DO UPDATE SET start=excluded.start,duration=excluded.duration,note=excluded.note,revision=excluded.revision,ticket=excluded.ticket,displaced=0,automatic=0",
+          "INSERT INTO wishes(day,member_id,start,duration,note,revision,ticket,displaced) VALUES(?,?,?,?,?,?,?,0) ON CONFLICT(day,member_id) DO UPDATE SET start=excluded.start,duration=excluded.duration,note=excluded.note,revision=excluded.revision,ticket=excluded.ticket,displaced=0,automatic=0,reservation_requested=0",
         ).run(day, me.id, start, duration, note.trim(),randomBytes(16).toString("hex"),selectedTicket);
         enqueueTurn(day,currentTurn(day));
         const confirmed=db.prepare("SELECT auto_confirmed FROM bookings WHERE day=? AND member_id=?").get(day,me.id);
@@ -976,8 +1019,10 @@ export function createApp({
         return send(200, { ok: true });
       }
       if (req.method === "POST" && url.pathname === "/api/book") {
-        const day = validDay(body.day);
+        const day = validDay(body.day,true);
         const { start, duration } = body;
+        const priority = scheduleForDay(day).priorityBookings;
+        if (!priority && day > currentTime().today) fail(400,"当日になってから予約してください。");
         const existing=db.prepare('SELECT * FROM bookings WHERE day=? AND member_id=?').get(day,me.id);
         const isRebooking=body.rebookRevision!==undefined;
         if(isRebooking&&rebooking.wasApplied(day,me.id,body,existing))return send(200,{ok:true});
@@ -987,9 +1032,9 @@ export function createApp({
         if(!validateSlot(start,duration,rewards.bookingRule(day,me.id,selectedTicket,reusableBooking)))fail(400,'この日の設定に合う時間と長さを選んでください。');
         if(slotDate(day,start)<=now())fail(400,'これからの時刻を選んでください。');
         rewards.checkTicketSlot(day,selectedTicket,start,duration,reusableBooking);
-        ensureFixedDraw(day);
+        if (day <= currentTime().today) ensureFixedDraw(day);
         const draw=db.prepare('SELECT order_json FROM draws WHERE day=?').get(day);
-        if(!draw)fail(409,'先に抽選してください。');
+        if(!draw&&!priority)fail(409,'先に抽選してください。');
         const note = body.note === undefined ? existing?.note || "" : body.note;
         const noNegotiation =
           body.noNegotiation === undefined
@@ -1001,6 +1046,16 @@ export function createApp({
           fail(400, "時間変更の相談について選択し直してください。");
         if (existing && !isRebooking && slotDate(day, existing.start) <= now())
           fail(409, "開始済みの予約は変更できません。");
+        if (priority) {
+          const result = priorityBookings.submit({ day, member_id: me.id, start, duration, note: note.trim(),
+            ticket: selectedTicket ?? null }, {
+            existing: reusableBooking,
+            beforeSave: isRebooking ? revision => rebooking.archive(existing, revision) : undefined,
+          });
+          if (result === "conflict") fail(409,"この時間は確定できません。別の時間を選んでください。");
+          enqueueTurn(day);
+          return send(200,{ok:true,reservationStatus:result});
+        }
         if(overlapsAdjacentDay(day,start,duration))fail(409,"前日・翌日分の予約と時間が重なっています。");
         const turn = currentTurn(day);
         if (!existing && turn !== me.id && selectedTicket!=='skip')
@@ -1064,8 +1119,8 @@ export function createApp({
   reminders.restore();
   completionReminders.restore();
   timeSelection.sync();
-  return {
-    ...createAdminData({db,setFamilyPassword,getSettings:serverSettings.get,onNotificationsChanged:onNotificationQueued}),
+  const application = {
+    ...createAdminData({db,setFamilyPassword,getSettings:serverSettings.get,initialSchedule:serverSettings.initialSchedule,onNotificationsChanged:onNotificationQueued}),
     handle,
     getDashboard: () => {
       processAutoWishes();
@@ -1077,9 +1132,9 @@ export function createApp({
       for(const candidate of [shiftDay(time.today,-2),time.yesterday]) {
         if(db.prepare('SELECT b.start,b.duration FROM active_booking_slots b WHERE b.day=? AND NOT EXISTS(SELECT 1 FROM bath_completions c WHERE c.revision=b.revision)').all(candidate).some(b=>slotDate(candidate,b.start)<=now()&&now().getTime()<=slotDate(candidate,b.start+b.duration).getTime()+rewards.settings().dashboardReportMinutes*60000)){day=candidate;break;}
       }
-      return {day,now:now().toISOString(),unreservedBaths:unreserved.list(day),reportDays:[time.yesterday,time.today].map(day=>({day,...scheduleForDay(day)})),bookingHistory:bookingHistory(db,day),pendingReports:pendingBathReports(db,now()),reportMinutes:rewards.settings().dashboardReportMinutes,settings:scheduleForDay(day),members:allMembers(false).map(({id,name,active,emoji,color})=>({id,name,active,emoji,color})),
+      return {day,now:now().toISOString(),bathSummaryEnabled:bathSummary.preferences().enabled,unreservedBaths:unreserved.list(day),reportDays:[time.yesterday,time.today].map(day=>({day,...scheduleForDay(day)})),bookingHistory:bookingHistory(db,day),pendingReports:pendingBathReports(db,now()),reportMinutes:rewards.settings().dashboardReportMinutes,settings:scheduleForDay(day),members:allMembers(false).map(({id,name,active,emoji,color})=>({id,name,active,emoji,color})),
         bookings:db.prepare("SELECT member_id AS memberId,start,duration,automatic,ticket,revision,(SELECT reported_at FROM bath_completions c WHERE c.revision=bookings.revision) AS completedAt,(SELECT reported_at FROM bath_noncompletions n WHERE n.revision=bookings.revision) AS notBathedAt FROM bookings WHERE day=? ORDER BY start").all(day),
-        wishes:db.prepare("SELECT member_id AS memberId,start,duration,automatic FROM wishes WHERE day=? ORDER BY start,member_id").all(day),
+        wishes:db.prepare("SELECT member_id AS memberId,start,duration,automatic,displaced,reservation_requested AS reservationRequested FROM wishes WHERE day=? ORDER BY start,member_id").all(day),
         skips:db.prepare("SELECT member_id FROM bath_skips WHERE day=?").all(day).map(r=>r.member_id)};
     },
     getAnnouncementsAdmin:announcements.admin,
@@ -1093,19 +1148,22 @@ export function createApp({
     reportUnreservedBath:payload=>{if(!Number.isInteger(payload?.memberId))fail(400,"報告するメンバーを確認してください。");return unreserved.report(payload.memberId,payload,"dashboard");},
     notBathed:payload=>{if(!Number.isInteger(payload?.memberId))fail(400,'報告するメンバーを確認してください。');const result=rewards.notBathed(payload.memberId,payload,'dashboard');enqueueTurn(payload.day,currentTurn(payload.day));return result;},
     completeBath:payload=>{if(!Number.isInteger(payload?.memberId))fail(400,'報告するメンバーを確認してください。');const result=rewards.complete(payload.memberId,payload,'dashboard');completionReminders.syncDay(payload.day);timeSelection.sync();onNotificationQueued();return result;},
-    getServerSettings: serverSettings.get,
-    saveServerSettings: (payload) => {
+    getServerSettings: () => ({ ...serverSettings.get(), bathSummary: bathSummary.preferences() }),
+    getBathSummary: ({week} = {}) => bathSummary.get(week),
+    saveServerSettings: (payload, local=true) => {
       const time = currentTime();
       const days = [time.today, time.yesterday, time.tomorrow, time.dayAfterTomorrow];
       const before = days.map(currentTurn);
-      const result = serverSettings.save(payload);
+      const result = serverSettings.save(payload,{local,onMembership:bathSummary.recordMembership,onSave:()=>{
+        if (payload.bathSummary !== undefined) bathSummary.save(payload.bathSummary);
+      }});
       applyDailyStandby();
       // Changing the independent rollover time also moves pending opening alerts.
       for(const job of db.prepare("SELECT id,day FROM notification_queue WHERE attempts=0").all())
         db.prepare("UPDATE notification_queue SET next_attempt=? WHERE id=?").run(Math.max(0,bookingOpensAt(job.day)>now().getTime()?bookingOpensAt(job.day):0),job.id);
       days.forEach((day, i) => enqueueTurn(day, before[i]));
       onNotificationQueued();
-      return result;
+      return { ...result, bathSummary: bathSummary.preferences() };
     },
     flushNotifications,
     notificationDueAt: () => {
@@ -1120,4 +1178,5 @@ export function createApp({
       db.close();
     },
   };
+  return application;
 }

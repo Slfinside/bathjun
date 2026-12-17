@@ -1,3 +1,4 @@
+import { japanTime, validateSlot } from "../test-support/legacy-schedule.js";
 import { seedTestMembers } from "../test-support/household.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -5,12 +6,10 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_SCHEDULE } from "../src/server-settings.js";
-import { createApp } from "../src/app.js";
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
+import { createApp } from "../test-support/legacy-schedule.js";
 import {
-  japanTime,
   lotteryOpen,
-  validateSlot,
   shuffle,
 } from "../src/domain.js";
 

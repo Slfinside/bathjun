@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,existsSync,mkdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {chromium,webkit} from 'playwright-core';
 import {createApp} from '../src/app.js';
 import {createHttpServer} from '../src/http.js';
 import {DEFAULT_SCHEDULE} from '../src/server-settings.js';
+import {DEFAULT_SCHEDULE as LEGACY_SCHEDULE} from '../test-support/legacy-schedule.js';
 const executablePath=process.env.BATHJUN_BROWSER_PATH||['/usr/bin/chromium','/usr/bin/google-chrome'].find(existsSync);
 const engine=process.env.BATHJUN_BROWSER_ENGINE||'chromium';
 assert.ok(['chromium','webkit'].includes(engine),'BATHJUN_BROWSER_ENGINE must be chromium or webkit');
@@ -13,13 +15,16 @@ if(engine==='chromium')assert.ok(executablePath,'Install Chrome/Chromium or set 
 const browser=await (engine==='webkit'?webkit.launch({headless:true}):chromium.launch({executablePath,headless:true,args:['--no-sandbox']}));
 const output=process.env.BATHJUN_BROWSER_SCREENSHOTS;
 if(output)mkdirSync(output,{recursive:true});
-async function scenario(name,fn,{maxDuration=90,step=15,hostname='127.0.0.1',requireFamily=false,mobile=false,standalone=false,requiresCDP=false}={}){
+async function scenario(name,fn,{maxDuration=90,step=15,hostname='127.0.0.1',requireFamily=false,mobile=false,standalone=false,requiresCDP=false,currentRules=false}={}){
  if(process.env.BATHJUN_BROWSER_SCENARIOS&&!process.env.BATHJUN_BROWSER_SCENARIOS.split(',').includes(name))return;
  if(requiresCDP&&engine!=='chromium'){console.log('SKIP',name,'(Chromium virtual authenticator required)');return;}
  const directory=mkdtempSync(join(tmpdir(),'bathjun-browser-'));
  let clock=new Date('2026-11-02T08:00:00+09:00');
- const app=createApp({database:join(directory,'test.sqlite'),requireFamily,now:()=>clock,deliverPush:async()=>{}});
- app.saveServerSettings({members:[{name:'利用者A',active:true},{name:'利用者B',active:true}],schedule:{...DEFAULT_SCHEDULE,orderMode:'fixed',maxDuration,step}});
+ const initialSchedule=currentRules?DEFAULT_SCHEDULE:LEGACY_SCHEDULE;
+ const app=createApp({database:join(directory,'test.sqlite'),requireFamily,now:()=>clock,deliverPush:async()=>{},initialSchedule,managementDirectory:directory});
+ const members=[{name:'利用者A',active:true,administrator:currentRules},{name:'利用者B',active:true}];
+ if(currentRules)members.push({name:'利用者C',active:true});
+ app.saveServerSettings({members,schedule:{...initialSchedule,orderMode:'fixed',maxDuration,step}});
  clock=new Date('2026-11-04T08:00:00+09:00');
  if(requireFamily)await app.changePassword({target:'family',password:'synthetic-family'});
  const {server}=createHttpServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));const url=`http://${hostname}:${server.address().port}`;
@@ -61,6 +66,38 @@ async function checkDialogPosition(page,modal,screenshot,label){
  }
 }
 try {
+ await scenario('v22-priority-and-management-layout',async({page,url,api,state,navigate,screenshot})=>{
+  const day='2026-11-04';
+  await api('register',{memberId:2,password:'test-only'});
+  await api('book',{day,start:1200,duration:30});
+  await api('register',{memberId:3,password:'test-only'});
+  await api('wish',{day,start:1200,duration:45});
+  await api('login',{memberId:1,password:'test-only'});
+  await api('book',{day,start:1185,duration:45});
+  assert.equal((await state()).wishes.length,2);
+  await page.goto(url);
+  const lanes=page.locator('.parallel-plan');
+  await lanes.first().waitFor();
+  assert.equal(await lanes.count(),3);
+  assert.equal(await page.locator('.failed-reservation').count(),1);
+  for(const size of [{width:320,height:568},{width:390,height:844},{width:844,height:390},{width:1280,height:800}]){
+   await page.setViewportSize(size);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'The schedule must fit the viewport');
+   await lanes.first().scrollIntoViewIfNeeded();
+   await screenshot('schedule-'+size.width);
+  }
+  await navigate('サーバー管理','.server-management');
+  const modal=page.locator('#booking-dialog[open]');
+  await modal.getByText('自動更新',{exact:true}).click();
+  await checkDialogPosition(page,modal,screenshot,'admin');
+  const updates=modal.locator('[data-server-form=updates]');
+  await updates.getByLabel('ベータ版のアップデートを受け取る').check();
+  await updates.getByRole('button',{name:'保存',exact:true}).click();
+  await updates.getByRole('status').getByText('保存しました。').waitFor();
+  await modal.getByRole('button',{name:'閉じる',exact:true}).click();
+  await navigate('先週のまとめ','.summary-tables');
+  await checkDialogPosition(page,modal,screenshot,'summary');
+ },{currentRules:true,mobile:true,standalone:true});
  await scenario('native-five-minute-booking',async({page,url,api,state,screenshot})=>{
   await page.goto(url);await page.locator('.date-bar').waitFor();await page.locator('[data-action="book"]').click();
   const modal=page.locator('#booking-dialog[open]'),start=modal.locator('#start');
@@ -194,7 +231,7 @@ try {
   release();await page.locator('.week-navigation p').filter({hasText:'10/25'}).waitFor();
  });
  await scenario('announcements',async({app,page,url,state,screenshot,context})=>{
-  app.saveAnnouncement({label:'画面内お知らせのテスト',state:'published',pages:[{title:'はじめのお知らせ',text:'説明は本文として表示します。',imagePath:new URL('../release-announcements/items.png',import.meta.url).pathname},{title:'<script>テキストです</script>',text:'2ページ目の説明'},{title:'最後のページ',text:'お知らせの終わりです。'}]});
+  app.saveAnnouncement({label:'画面内お知らせのテスト',state:'published',pages:[{title:'はじめのお知らせ',text:'説明は本文として表示します。',imagePath:fileURLToPath(new URL('../release-announcements/items.png',import.meta.url))},{title:'<script>テキストです</script>',text:'2ページ目の説明'},{title:'最後のページ',text:'お知らせの終わりです。'}]});
   await page.goto(url);const modal=page.locator('.announcement-dialog[open]');await modal.waitFor();await modal.locator('img').evaluate(img=>img.decode());
   assert.equal(await modal.locator('.announcement-counter').innerText(),'1 / 3');assert.equal(await modal.locator('img').isVisible(),true);
   const names=await modal.evaluate(el=>[...el.children].map(child=>child.tagName));assert.deepEqual(names,['SPAN','H2','IMG','P','BUTTON','BUTTON']);

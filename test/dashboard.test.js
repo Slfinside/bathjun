@@ -3,8 +3,8 @@ import jsQR from 'jsqr';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {dashboardView,dashboardQr} from '../src/dashboard.js';
-import {createApp} from '../src/app.js';
-import {DEFAULT_SCHEDULE} from '../src/server-settings.js';
+import {createApp} from '../test-support/legacy-schedule.js';
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 const snapshot=(now='2026-10-28T19:00:00+09:00')=>({day:'2026-10-28',now,settings:DEFAULT_SCHEDULE,
  members:[1,2,3,4,5,6].map(id=>({id,name:`利用者${id}`,active:id!==6})),
  bookings:[{memberId:1,start:1080,duration:30},{memberId:2,start:1140,duration:30},{memberId:3,start:1200,duration:30}],

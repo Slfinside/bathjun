@@ -3,9 +3,11 @@ import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 export const DEFAULT_SCHEDULE = Object.freeze({
   dayRollover: 0,
-  bookingCutoff: 420,
-  bathStart: 420,
-  bathEnd: 1860,
+  morningStart: 240,
+  priorityBookings: true,
+  bookingCutoff: 720,
+  bathStart: 720,
+  bathEnd: 2160,
   lotteryTimeRestricted: false,
   lotteryStart: 360,
   lotteryEnd: 900,
@@ -37,6 +39,7 @@ export function validateSchedule(schedule) {
   const result = {
     ...Object.fromEntries(numericKeys.map((key) => [key, schedule[key]])),
     bookingCutoff: schedule.bookingCutoff ?? DEFAULT_SCHEDULE.bookingCutoff,
+    morningStart: schedule.morningStart ?? null,
     dayRollover: 0,
     lotteryTimeRestricted: schedule.lotteryTimeRestricted ?? false,
     orderMode: schedule.orderMode || "random",
@@ -50,6 +53,9 @@ export function validateSchedule(schedule) {
     throw new Error("予約順は抽選または固定順から選んでください。");
   if (result.bookingCutoff < 0 || result.bookingCutoff >= 1440)
     throw new Error("予約・スタンプの区切りは0:00〜23:59で設定してください。");
+  if (result.morningStart !== null && (!Number.isInteger(result.morningStart) ||
+      result.morningStart < 0 || result.morningStart >= result.bookingCutoff))
+    throw new Error("翌朝の開始・終了を同じ朝の早い時刻から順に設定してください。");
   if (numericKeys.some((key) => !Number.isInteger(result[key])))
     throw new Error("時刻と時間は分単位の整数で設定してください。");
   const {
@@ -77,7 +83,7 @@ export function validateSchedule(schedule) {
     );
   return result;
 }
-export function createServerSettings(db, now) {
+export function createServerSettings(db, now, initialSchedule=DEFAULT_SCHEDULE) {
   const migrated = db
     .prepare("SELECT name FROM sqlite_master WHERE name='schema_migrations'")
     .get();
@@ -108,7 +114,7 @@ export function createServerSettings(db, now) {
         );
         db.prepare("INSERT INTO schedule_settings VALUES(?,?)").run(
           "0000-01-01",
-          JSON.stringify(DEFAULT_SCHEDULE),
+          JSON.stringify(initialSchedule),
         );
       }
       db.exec("COMMIT");
@@ -126,6 +132,8 @@ export function createServerSettings(db, now) {
     db.exec(
       "ALTER TABLE members ADD COLUMN auto_standby INTEGER NOT NULL DEFAULT 0 CHECK(auto_standby IN (0,1))",
     );
+  if (!db.prepare("PRAGMA table_info(members)").all().some(column => column.name === "administrator"))
+    db.exec("ALTER TABLE members ADD COLUMN administrator INTEGER NOT NULL DEFAULT 0 CHECK(administrator IN (0,1))");
   db.exec(
     readFileSync(
       new URL("../migrations/0009_auto_standby.sql", import.meta.url),
@@ -133,7 +141,7 @@ export function createServerSettings(db, now) {
     ),
   );
   if (!db.prepare('PRAGMA table_info(reservation_policy)').all().some(column=>column.name==='night_deadline'))
-    db.exec('ALTER TABLE reservation_policy ADD COLUMN night_deadline INTEGER NOT NULL DEFAULT 120 CHECK(night_deadline BETWEEN 0 AND 1439)');
+    db.exec("ALTER TABLE reservation_policy ADD COLUMN night_deadline INTEGER NOT NULL DEFAULT 120 CHECK(night_deadline BETWEEN 0 AND 1439)");
   const nightDeadline = () => db.prepare('SELECT night_deadline FROM reservation_policy WHERE id=1').get().night_deadline;
   const ignoreLowerPriorityWishes = () =>
     !!db
@@ -144,7 +152,7 @@ export function createServerSettings(db, now) {
   const legacyCutoff = (rule) =>
     rule.bathEnd >= 1440
       ? rule.bathEnd % 1440
-      : Math.min(DEFAULT_SCHEDULE.bookingCutoff, rule.bathStart ?? 420);
+      : Math.min(420, rule.bathStart ?? 420);
   if (
     !db
       .prepare(
@@ -174,6 +182,7 @@ export function createServerSettings(db, now) {
               ...validateSchedule({
                 ...DEFAULT_SCHEDULE,
                 ...rule,
+                morningStart: rule.morningStart ?? null,
                 bookingCutoff: legacyCutoff(rule),
               }),
               fixedOrder: rule.fixedOrder || [],
@@ -190,6 +199,7 @@ export function createServerSettings(db, now) {
             ...validateSchedule({
               ...DEFAULT_SCHEDULE,
               ...source,
+              morningStart: source.morningStart ?? null,
               bookingCutoff: legacyCutoff(source),
             }),
             fixedOrder: source.fixedOrder || [],
@@ -218,17 +228,42 @@ export function createServerSettings(db, now) {
       ...DEFAULT_SCHEDULE,
       ...saved,
       bookingCutoff: saved.bookingCutoff ?? legacyCutoff(saved),
+      morningStart: saved.morningStart ?? null,
+      priorityBookings: saved.priorityBookings === true,
       dayRollover: 0,
     };
   };
+  if (initialSchedule.priorityBookings &&
+      !db.prepare("SELECT 1 FROM schema_migrations WHERE name=?").get("0026_priority_booking_days")) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const effectiveDay=nextDay(rawJapanDate(now()));
+      const upcoming=scheduleForDay(effectiveDay);
+      if (!upcoming.priorityBookings) {
+        const oldDeadline=nightDeadline();
+        const oldDefaults=upcoming.bookingCutoff===420&&oldDeadline===120;
+        const cutoff=oldDefaults ? DEFAULT_SCHEDULE.bookingCutoff : upcoming.bookingCutoff || DEFAULT_SCHEDULE.bookingCutoff;
+        const morning=oldDefaults ? DEFAULT_SCHEDULE.morningStart : Math.min(oldDeadline,cutoff-1);
+        const rule={...validateSchedule({...upcoming,bookingCutoff:cutoff,morningStart:morning}),
+          fixedOrder:upcoming.fixedOrder,priorityBookings:true};
+        db.prepare("INSERT INTO schedule_settings VALUES(?,?) ON CONFLICT(effective_day) DO UPDATE SET value_json=excluded.value_json")
+          .run(effectiveDay,JSON.stringify(rule));
+      }
+      db.prepare("INSERT OR IGNORE INTO schema_migrations VALUES(?)").run("0026_priority_booking_days");
+      db.exec("COMMIT");
+    } catch(error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   function get() {
     const today = rawJapanDate(now()),
       effectiveDay = nextDay(today);
     const upcoming = scheduleForDay(effectiveDay);
     const members = db
-      .prepare("SELECT id,name,active FROM members ORDER BY id")
+      .prepare("SELECT id,name,active,administrator FROM members ORDER BY id")
       .all()
-      .map((member) => ({ ...member, active: !!member.active }));
+      .map((member) => ({ ...member, active: !!member.active, administrator: !!member.administrator }));
     if (upcoming.fixedOrder.length)
       members.sort((a, b) => {
         const rank = (id) => {
@@ -243,10 +278,10 @@ export function createServerSettings(db, now) {
       upcoming,
       effectiveDay,
       ignoreLowerPriorityWishes: ignoreLowerPriorityWishes(),
-      nightDeadline: nightDeadline(),
+      nightDeadline: upcoming.morningStart ?? nightDeadline(),
     };
   }
-  function save(payload) {
+  function save(payload, { onMembership = () => {}, onSave = () => {}, local = true } = {}) {
     if (
       !payload ||
       !Array.isArray(payload.members) ||
@@ -259,11 +294,16 @@ export function createServerSettings(db, now) {
         : payload.ignoreLowerPriorityWishes;
     if (typeof priorityPolicy !== "boolean")
       throw new Error("下位の希望を許容する設定は有効・無効で選んでください。");
-    const deadline = payload.nightDeadline ?? nightDeadline();
-    if (!Number.isInteger(deadline) || deadline < 0 || deadline >= 1440)
-      throw new Error("夜の締め切りは翌日0:00〜23:59の時刻で設定してください。");
-    const schedule = validateSchedule(payload.schedule),
+    const legacyDeadline=payload.nightDeadline ?? nightDeadline();
+    if (!initialSchedule.priorityBookings && (!Number.isInteger(legacyDeadline) || legacyDeadline<0 || legacyDeadline>=1440))
+      throw new Error("夜の締め切りを確認してください。");
+    const schedule = validateSchedule({
+      ...payload.schedule,
+      morningStart: initialSchedule.priorityBookings
+        ? payload.nightDeadline ?? payload.schedule?.morningStart ?? get().nightDeadline : null,
+    }),
       existing = db.prepare("SELECT id,active FROM members").all();
+    schedule.priorityBookings = initialSchedule.priorityBookings;
     const members = payload.members.map((member) => {
       if (
         !member ||
@@ -280,7 +320,9 @@ export function createServerSettings(db, now) {
         (!Number.isInteger(id) || !existing.some((row) => row.id === id))
       )
         throw new Error("既存のメンバーを読み込み直してください。");
-      return { id, name, active: member.active };
+      if (local && member.administrator !== undefined && typeof member.administrator !== "boolean")
+        throw new Error("管理者権限の設定を確認してください。");
+      return { id, name, active: member.active, administrator: local ? member.administrator : undefined };
     });
     if (
       new Set(members.map((member) => member.name)).size !== members.length ||
@@ -300,8 +342,10 @@ export function createServerSettings(db, now) {
     db.exec("BEGIN IMMEDIATE");
     try {
       db.prepare(
-        "UPDATE reservation_policy SET ignore_lower_priority_wishes=?,night_deadline=? WHERE id=1",
-      ).run(priorityPolicy ? 1 : 0,deadline);
+        "UPDATE reservation_policy SET ignore_lower_priority_wishes=? WHERE id=1",
+      ).run(priorityPolicy ? 1 : 0);
+      if (!initialSchedule.priorityBookings)
+        db.prepare("UPDATE reservation_policy SET night_deadline=? WHERE id=1").run(legacyDeadline);
       const temporary = "__bathjun_" + randomBytes(16).toString("hex") + "_";
       for (const member of members)
         if (member.id)
@@ -328,6 +372,9 @@ export function createServerSettings(db, now) {
               .prepare("INSERT INTO members(name,active) VALUES(?,?)")
               .run(member.name, member.active ? 1 : 0).lastInsertRowid,
           );
+        onMembership(member.id, member.active);
+        if (member.administrator !== undefined)
+          db.prepare("UPDATE members SET administrator=? WHERE id=?").run(member.administrator ? 1 : 0, member.id);
       }
       schedule.fixedOrder = members
         .filter((member) => member.active)
@@ -335,6 +382,7 @@ export function createServerSettings(db, now) {
       db.prepare(
         "INSERT INTO schedule_settings VALUES(?,?) ON CONFLICT(effective_day) DO UPDATE SET value_json=excluded.value_json",
       ).run(nextDay(rawJapanDate(now())), JSON.stringify(schedule));
+      onSave();
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -342,5 +390,5 @@ export function createServerSettings(db, now) {
     }
     return get();
   }
-  return { scheduleForDay, get, save, ignoreLowerPriorityWishes, nightDeadline };
+  return { scheduleForDay, get, save, ignoreLowerPriorityWishes, nightDeadline, initialSchedule };
 }

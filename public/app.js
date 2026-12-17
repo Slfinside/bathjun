@@ -4,11 +4,7 @@ import {
   renderProfilePicker,
   initializeProfilePicker,
 } from "./profile-picker.js";
-import {
-  scheduleSegments,
-  quarterTicks,
-  overlapDetails,
-} from "./schedule-layout.js";
+import {renderSchedule, scheduleEnd, wishStatus, layoutParallelPlans} from "./schedule-view.js";
 const root = document.querySelector("#app");
 const dialog = document.querySelector("#booking-dialog");
 const toast = document.querySelector("#toast");
@@ -178,10 +174,12 @@ function renderHeaderAccount() {
         ["home", "ホーム"],
         ["reserve", "おふろを予約する"],
         ["reports", "入浴の報告"],
+        ...(state?.bathSummaryEnabled ? [["summary", "先週のまとめ"]] : []),
         ["gifts", "プレゼントボックス"],
         ["inventory", "持ち物"],
         ["stamps", "スタンプカード"],
         ["settings", "設定"],
+        ...(state?.administrator ? [["server-admin", "サーバー管理"]] : []),
         ["help", "ヘルプ"],
       ]
         .map(
@@ -230,7 +228,7 @@ const ownBooking = () => state?.bookings.find((b) => b.memberId === me.id);
 const ownWish = () => state?.wishes.find((w) => w.memberId === me.id);
 const isDeferred = () => state?.skips.includes(me.id) && !ownBooking();
 const nextTurn = () =>
-  state?.draw?.order.find(
+  (!state?.settings.priorityBookings ? state?.draw?.order : null)?.find(
     (id) => activeMember(id) && !state.bookings.some((b) => b.memberId === id),
   );
 function notify(message) {
@@ -801,12 +799,12 @@ function renderDashboard() {
   <div class="dashboard-grid"><div class="left-column"><section class="draw-card">${
     state.draw
       ? `
-    <div class="card-title"><h2>予約の順番</h2><span class="badge">${icon("check")}${state.draw.mode === "fixed" ? "固定順" : "抽選済み"}</span></div><p class="muted">この順番で、お風呂の時間を選べます。</p><ol class="draw-list">${state.draw.order
+    <div class="card-title"><h2>${state.settings.priorityBookings ? "予約の優先順位" : "予約の順番"}</h2><span class="badge">${icon("check")}${state.draw.mode === "fixed" ? "固定順" : "抽選済み"}</span></div><p class="muted">${state.settings.priorityBookings ? "予約が重なる場合は、優先順位が高い人が先に確定します。" : "この順番で、お風呂の時間を選べます。"}</p><ol class="draw-list">${state.draw.order
       .map((id, index) => {
         const booked = state.bookings.some((b) => b.memberId === id);
         const skipped = state.skips.includes(id);
         const inactive = !activeMember(id);
-        return `<li class="${turn === id && !expired && state.day <= state.today ? "current" : ""}"><span class="rank">${String(index + 1).padStart(2, "0")}</span>${avatar(id, true)}<span class="draw-member"><strong>${escapeHTML(memberName(id))}${id === me.id ? '<span class="you">あなた</span>' : ""}</strong>${itemsEnabled() && state.draw.boostedMemberIds?.includes(id) ? '<span class="draw-boost-badge"><img src="/items/boost.svg" width="20" height="16" alt="" aria-hidden="true">確率UP使用</span>' : ""}${renderNudge(id)}</span><span class="draw-status ${booked ? "done" : ""}">${inactive ? "利用停止" : booked ? `${icon("check")}予約済み` : skipped ? "入らない/様子見" : expired ? "受付終了" : state.day > state.today ? "当日から" : turn === id ? "選ぶ番" : "待機中"}</span></li>`;
+        return `<li class="${turn === id && !expired && state.day <= state.today ? "current" : ""}"><span class="rank">${String(index + 1).padStart(2, "0")}</span>${avatar(id, true)}<span class="draw-member"><strong>${escapeHTML(memberName(id))}${id === me.id ? '<span class="you">あなた</span>' : ""}</strong>${itemsEnabled() && state.draw.boostedMemberIds?.includes(id) ? '<span class="draw-boost-badge"><img src="/items/boost.svg" width="20" height="16" alt="" aria-hidden="true">確率UP使用</span>' : ""}${renderNudge(id)}</span><span class="draw-status ${booked ? "done" : ""}">${inactive ? "利用停止" : booked ? `${icon("check")}予約済み` : skipped ? "入らない/様子見" : expired ? "受付終了" : state.day > state.today ? "当日から" : state.settings.priorityBookings ? "予約できます" : turn === id ? "選ぶ番" : "待機中"}</span></li>`;
       })
       .join(
         "",
@@ -817,7 +815,7 @@ function renderDashboard() {
   }</section>${renderWishes()}${renderStampCard()}
   <aside class="rules-card"><span class="rules-icon">♨</span><div><h3>わが家のおふろルール</h3><p>1回 <strong>${state.settings.minDuration}〜${state.settings.maxDuration}分</strong>（所要時間は${state.settings.step}分刻み）。<br>脱衣所に入ってから、出るまでの時間です。<br>1人1枠。予約後も、開始前なら変更できます。</p></div></aside></div>
   <div class="right-column">${renderBookingBanner(booking, turn, expired, canEdit)}
-  <section class="schedule-card"><div class="card-title"><h2>スケジュール</h2><span class="count">${state.bookings.length} 人予約${state.skips.filter((id) => !state.bookings.some((b) => b.memberId === id)).length ? ` · ${state.skips.filter((id) => !state.bookings.some((b) => b.memberId === id)).length} 人様子見` : ""}</span></div><div id="connection-status" class="connection-status" role="status">共有データを更新済み</div><div class="schedule"><div class="timeline-label"><span class="timeline-dot"></span>${time(state.settings.bathStart)}<span>予約開始の区切り</span></div>${renderSchedule()}<div class="timeline-label end"><span class="timeline-dot"></span>${time(scheduleEnd())}</div></div></section></div></div>`;
+  <section class="schedule-card"><div class="card-title"><h2>スケジュール</h2><span class="count">${state.bookings.length} 人予約${state.skips.filter((id) => !state.bookings.some((b) => b.memberId === id)).length ? ` · ${state.skips.filter((id) => !state.bookings.some((b) => b.memberId === id)).length} 人様子見` : ""}</span></div><div id="connection-status" class="connection-status" role="status">共有データを更新済み</div><div class="schedule"><div class="timeline-label"><span class="timeline-dot"></span>${time(state.settings.bathStart)}<span>予約開始の区切り</span></div>${renderSchedule({state,root,me,slotDate,serverNow,avatar,escapeHTML,memberName,time,itemsEnabled,itemName})}<div class="timeline-label end"><span class="timeline-dot"></span>${time(scheduleEnd(state))}</div></div></section></div></div>`;
   applyMemberColors(root);
   root.querySelectorAll("[data-top]").forEach((node) => {
     node.style.top = `${Number(node.dataset.top)}%`;
@@ -826,12 +824,14 @@ function renderDashboard() {
     node.style.left = `${Number(node.dataset.left)}%`;
     node.style.width = `${Number(node.dataset.width)}%`;
   });
+  layoutParallelPlans(root);
   root.querySelectorAll("[data-min-height]").forEach((node) => {
     node.style.minHeight = `${Number(node.dataset.minHeight)}px`;
   });
   queueMicrotask(maybeCelebrate);
 }
 function renderNudge(id) {
+  if (state.settings.priorityBookings) return "";
   const value = state.nudge;
   if (!value || value.memberId !== id || id === me.id) return "";
   const minutes = Math.max(
@@ -855,7 +855,19 @@ function renderNudge(id) {
 }
 function canCompleteBath(booking){return state.rewards.settings.clientReportEnabled===true&&(!booking?.clientReportUntil||serverNow()<new Date(booking.clientReportUntil));}
 function renderBookingBanner(booking, turn, expired, canEdit) {
-  if (state.day > state.today)
+  const priority = state.settings.priorityBookings;
+  if (priority && !expired && !booking) {
+    const plan = ownWish();
+    const status = plan ? (plan.displaced || plan.reservationRequested
+      ? state.draw ? "失敗した予約" : "抽選後に予約を判定"
+      : "希望") : "おふろの予定";
+    const planTime = plan?.start != null ? time(plan.start) + "〜" + time(plan.start + plan.duration)
+      : plan ? plan.duration + "分・時刻未定" : "";
+    return `<section class="booking-banner"><div><h3>${status}</h3>${planTime ? `<p>${planTime}</p>` : ""}${isDeferred() ? "<p>入らない/様子見</p>" : ""}</div>
+      <button class="primary" data-action="book">${plan ? "予定を変更" : "時間を選ぶ"}</button>
+      <button class="skip-button" data-action="toggle-skip">${isDeferred() ? "様子見を取り消す" : "入らない/様子見"}</button></section>`;
+  }
+  if (!priority && state.day > state.today)
     return `<section class="booking-banner"><div><h3>事前希望</h3><button class="primary" data-action="wish">${ownWish() ? "自分の希望を変更" : "希望を出す"}</button></div><div><h3>${state.day === state.tomorrow ? "明日" : "明後日"}の予定</h3><p>事前希望は入力できます。抽選・予約は当日からです。</p>${isDeferred() ? "<p>入らない/様子見を共有済みです。</p>" : ""}<button class="skip-button" data-action="toggle-skip">${isDeferred() ? "通常の順番に戻す" : "入らない/様子見"}</button></div></section>`;
   const yourTurn = turn === me.id && !expired;
   let content;
@@ -903,73 +915,7 @@ function renderWish(w) {
         other.start < w.start + w.duration &&
         other.start + other.duration > w.start,
     );
-  return `<article class="wish-item"><div class="wish-person">${avatar(w.memberId, true)}<strong>${escapeHTML(memberName(w.memberId))}</strong><span>希望・未確定</span></div><div class="wish-time">${time(w.start)}〜${time(w.start + w.duration)}<small>${w.duration}分</small></div>${w.note ? `<p class="booking-note">${escapeHTML(w.note)}</p>` : ""}${conflict ? '<p class="wish-conflict">ほかの予約・希望と重なっています。</p>' : ""}</article>`;
-}
-const scheduleEnd = () =>
-  Math.max(
-    state.settings.bathEnd,
-    ...[...state.bookings,...(state.bookingHistory||[]),...(state.unreservedBaths||[])].map((b) => b.start + b.duration),
-    ...state.wishes.filter(w=>w.start!==null).map((w) => w.start + w.duration),
-  );
-function renderSchedule() {
-  const expanded = new Set([...root.querySelectorAll(".schedule-conflict[open]")].map(el => el.dataset.plan));
-  const ruler = (segment) =>
-    `<div class="quarter-ruler" aria-label="15分刻み">${quarterTicks(
-      segment.start,
-      segment.end,
-    )
-      .map(
-        (minute) =>
-          `<span class="${minute % 60 === 0 ? "whole-hour" : ""}" data-top="${((minute - segment.start) / (segment.end - segment.start)) * 100}">${time(minute)}</span>`,
-      )
-      .join("")}</div>`;
-  const segments = scheduleSegments(
-    [...state.bookings,...(state.bookingHistory||[]),...(state.unreservedBaths||[])],
-    state.settings.bathStart,
-    scheduleEnd(),
-    state.wishes,
-  );
-  const untimed=state.wishes.filter(w=>w.start===null);
-  const untimedSummary=untimed.length?`<div class="untimed-plans"><strong>時刻未定</strong>${untimed.map(w=>`<span>${escapeHTML(memberName(w.memberId))} · ${w.duration}分</span>`).join("")}</div>`:"";
-  return untimedSummary + (
-    (!state.bookings.length && !state.unreservedBaths.length && !state.wishes.some(w=>w.start!==null)
-      ? '<p class="schedule-empty-hint">まだ予約はありません。</p>'
-      : "") +
-    segments
-      .map((segment) => {
-        if (segment.kind === "break")
-          return `<div class="timeline-break" aria-label="${time(segment.start)}から${time(segment.end)}まで空き時間を省略"><strong>${time(segment.start)}</strong><svg viewBox="0 0 240 26" preserveAspectRatio="none" aria-hidden="true"><path d="M0 7 Q15 -3 30 7 T60 7 T90 7 T120 7 T150 7 T180 7 T210 7 T240 7 M0 20 Q15 10 30 20 T60 20 T90 20 T120 20 T150 20 T180 20 T210 20 T240 20"/></svg><strong>${time(segment.end)}</strong></div>`;
-        const height = Math.max(
-          segment.kind !== "free" ? 128 : 52,
-          (segment.end - segment.start) * 4.8,
-        );
-        if (segment.kind === "free")
-          return `<div class="timeline-segment free-segment" data-min-height="${height}">${ruler(segment)}<div class="free-interval">空いています</div></div>`;
-        const card = (entry) => {
-          const b = entry.booking,
-            wish = entry.kind === "wish";
-          const overlaps = overlapDetails(b, [
-            ...state.bookings,
-            ...state.wishes,
-          ]);
-          const current =
-            !wish &&
-            !b.completedAt && !b.notBathedAt &&
-            slotDate(b.start) <= serverNow() &&
-            slotDate(b.start + b.duration) > serverNow();
-          const ended =
-            !!b.completedAt || slotDate(b.start + b.duration) <= serverNow();
-          return `<article class="reservation ${b.completedAt?"completed":""} ${b.unreserved?"unreserved-bath":""} ${b.notBathedAt?"not-bathed":""} ${wish ? "tentative" : ""} ${overlaps.length ? "has-overlap" : ""} ${ended ? "ended" : ""}" data-tint-member="${b.memberId}" ${!wish&&!b.archived&&!b.completedAt&&!b.notBathedAt&&b.memberId===me.id&&slotDate(b.start)<=serverNow()?`role="button" tabindex="0" data-action="report-entry" data-report-revision="${b.revision}" aria-label="${time(b.start)}からの予約の入浴を報告"`:""}><div class="reservation-top"><span class="reservation-time">${time(b.start)}<span> — </span>${time(b.start + b.duration)}</span><span class="duration">${b.duration}分</span></div><div class="reservation-person">${avatar(b.memberId, true)}<strong>${escapeHTML(memberName(b.memberId))}</strong>${b.memberId === me.id ? '<span class="you">あなた</span>' : ""}${b.automatic ? '<span class="automatic-label">自動予約</span>' : ""}${wish ? '<span class="tentative-label">希望・未確定</span>' : b.unreserved?'<span class="outcome-label">予約外・入浴済み</span>':b.notBathedAt?'<span class="outcome-label">入っていない</span>':b.completedAt?'<span class="outcome-label">完了</span>': b.autoConfirmed && !b.automatic ? '<span class="auto-confirmed-label">希望から自動確定</span>' : current ? '<span class="bathing">入浴の時間</span>' : ended ? '<span class="bathing">未報告</span>' : ""}</div>${overlaps.length ? `<details class="schedule-conflict" data-plan="${state.day}-${b.memberId}" ${expanded.has(`${state.day}-${b.memberId}`) ? "open" : ""}><summary>重なりあり</summary><p>${overlaps.map((o) => `${escapeHTML(memberName(o.memberId))} · ${time(o.start)}〜${time(o.end)}`).join("<br>")}</p></details>` : ""}${itemsEnabled() && b.ticket ? `<span class="ticket-label">${escapeHTML(itemName(b.ticket))}</span>` : ""}${b.note ? `<p class="booking-note">${escapeHTML(b.note)}</p>` : ""}${!wish && b.noNegotiation ? '<div class="no-negotiation">時間変更不可</div>' : ""}</article>`;
-        };
-        const entries = segment.entries || [segment];
-        const overview =
-          entries.length > 1
-            ? `<div class="overlap-overview"><div class="overlap-axis"><span>${time(segment.start)}</span><span>${time(segment.end)}</span></div>${entries.map((e) => `<div class="overlap-row"><span>${escapeHTML(memberName(e.booking.memberId))}</span><div class="overlap-track"><span class="overlap-bar ${e.kind === "wish" ? "wish-bar" : ""}" data-left="${((e.start - segment.start) / (segment.end - segment.start)) * 100}" data-width="${((e.end - e.start) / (segment.end - segment.start)) * 100}"></span></div></div>`).join("")}</div>`
-            : "";
-        return `<div class="timeline-segment ${segment.kind === "overlap" ? "overlapping-plans" : ""}" data-min-height="${height}">${ruler(segment)}<div class="plan-cards">${entries.length > 1 ? `<p class="overlap-caption">${entries.some(e=>e.booking.notBathedAt)?'取り直し前の予約を含む予定':entries.some(e=>e.booking.unreserved)?'予約と入浴の記録':'時間帯が重なる予約・希望'}</p>` : ""}${overview}${entries.map(card).join("")}</div></div>`;
-      })
-      .join("")
-  );
+  return `<article class="wish-item"><div class="wish-person">${avatar(w.memberId, true)}<strong>${escapeHTML(memberName(w.memberId))}</strong><span>${wishStatus(state,w)}</span></div><div class="wish-time">${time(w.start)}〜${time(w.start + w.duration)}<small>${w.duration}分</small></div>${w.note ? `<p class="booking-note">${escapeHTML(w.note)}</p>` : ""}${conflict && !state.settings.priorityBookings ? '<p class="wish-conflict">ほかの予約・希望と重なっています。</p>' : ""}</article>`;
 }
 function available(start, duration) {
   return (
@@ -977,7 +923,7 @@ function available(start, duration) {
     slotDate(start) > serverNow() &&
     !state.bookings.some(
       (b) =>
-        !b.notBathedAt && b.memberId !== me.id &&
+        !state.settings.priorityBookings && !b.notBathedAt && b.memberId !== me.id &&
         (pendingItem !== "skip" || b.ticket === "guard") &&
         b.start < start + duration &&
         b.start + b.duration > start,
@@ -995,6 +941,11 @@ function openBooking(mode = "booking") {
   if(originalBooking)dialog.dataset.bookingRevision=originalBooking.revision;else delete dialog.dataset.bookingRevision;
   if(wish)dialog.dataset.wishRevision=wish.revision;else delete dialog.dataset.wishRevision;
   const canShareDuration=!booking&&!isRebooking;
+  const chooseIntent = canShareDuration && state.settings.priorityBookings;
+  const intent = chooseIntent
+    ? `<label for="booking-intent">予定の種類</label><select id="booking-intent" name="intent">
+        <option value="booking">予約</option><option value="wish" ${wish && !wish.reservationRequested && !wish.displaced && !wish.automatic ? "selected" : ""}>希望</option>
+      </select>` : "";
   if (isRebooking) dialog.dataset.rebookRevision = originalBooking.revision;
   else delete dialog.dataset.rebookRevision;
   const extra =
@@ -1026,7 +977,7 @@ function openBooking(mode = "booking") {
           .map((w) => renderWish(w))
           .join("")}</details>`
       : ""
-  }${isRebooking && itemsEnabled() && originalBooking?.ticket ? '<p class="fine-print">元の予約で使ったアイテムは戻りません。新しい予約に使う場合は、別のアイテムが必要です。</p>' : ""}${itemsEnabled() && pendingItem ? `<p class="selected-ticket">${escapeHTML(itemName(pendingItem))}を使用${pendingItem === "skip" ? "：重なる予約は事前希望に戻ります。" : ""}</p>` : ""}<form id="booking-form">${ticketSelect()}${ticketLimits(pendingItem || booking?.ticket)}<fieldset class="duration-fieldset"><legend>おふろに使う時間</legend><div class="duration-options"><select name="duration" aria-label="おふろに使う時間">${durations.map((d) => `<option value="${d}" ${initialDuration === d ? "selected" : ""}>${d}分</option>`).join("")}</select></div></fieldset><label for="start">${isWish||canShareDuration ? "希望する開始時刻" : "脱衣所に入る時刻"}</label>${canShareDuration?`<label class="checkbox-label untimed-choice"><input type="checkbox" name="untimed" ${entry?.start===null?"checked":""}><span>時刻は決めない</span></label>`:""}<input id="start" name="start" type="time" step="60" required aria-describedby="start-hint"><p id="start-hint" class="time-input-hint" role="status"></p><div class="end-summary">${icon("clock")}<span>出る時刻</span><strong id="end-time"></strong></div><p class="fine-print">着替えの時間も含めてください。</p><label for="booking-note">${isWish ? "希望の理由" : "備考"} <span class="optional">任意・300文字まで</span></label><textarea id="booking-note" name="note" maxlength="300" rows="3" placeholder="例：明日は出張で早起きなので、この時間に入りたいです。">${escapeHTML(entry?.note || "")}</textarea>${isWish ? "" : `<label class="checkbox-label negotiation-choice"><input type="checkbox" name="noNegotiation" ${(isRebooking ? entry?.noNegotiation : booking?.noNegotiation) ? "checked" : ""}><span>時間変更不可</span></label>`}<p class="fine-print">${isWish ? "時刻付きの希望は、重なっている時間にも出せます。時刻未定の希望は自動確定しません。" : "備考と選択内容は、家族みんなに表示されます。"}</p><p class="form-error" id="booking-error" role="alert"></p><button type="submit" class="primary" id="save-booking">${isWish ? "この希望を家族に共有する" : booking ? "この時間に変更する" : "この時間で予約する"}${icon("check")}</button>${isWish ? `<button type="button" class="skip-button" data-action="wish-standby">${isDeferred() ? "通常の順番に戻す" : "入らない/様子見を伝える"}</button>` : ""}${!booking && wish ? '<button type="button" class="cancel-booking" data-action="cancel-wish">希望を取り消す</button>' : !isWish && booking ? '<button type="button" class="cancel-booking" data-action="cancel">この予約を取り消す</button>' : ""}</form>`;
+  }${isRebooking && itemsEnabled() && originalBooking?.ticket ? '<p class="fine-print">元の予約で使ったアイテムは戻りません。新しい予約に使う場合は、別のアイテムが必要です。</p>' : ""}${itemsEnabled() && pendingItem ? `<p class="selected-ticket">${escapeHTML(itemName(pendingItem))}を使用${pendingItem === "skip" ? "：重なる予約は事前希望に戻ります。" : ""}</p>` : ""}<form id="booking-form">${ticketSelect()}${ticketLimits(pendingItem || booking?.ticket)}<fieldset class="duration-fieldset"><legend>おふろに使う時間</legend><div class="duration-options"><select name="duration" aria-label="おふろに使う時間">${durations.map((d) => `<option value="${d}" ${initialDuration === d ? "selected" : ""}>${d}分</option>`).join("")}</select></div></fieldset><label for="start">${isWish||canShareDuration ? "希望する開始時刻" : "脱衣所に入る時刻"}</label>${canShareDuration?`<label class="checkbox-label untimed-choice"><input type="checkbox" name="untimed" ${entry?.start===null?"checked":""}><span>時刻は決めない</span></label>`:""}<input id="start" name="start" type="time" step="60" required aria-describedby="start-hint"><p id="start-hint" class="time-input-hint" role="status"></p><div class="end-summary">${icon("clock")}<span>出る時刻</span><strong id="end-time"></strong></div><p class="fine-print">着替えの時間も含めてください。</p><label for="booking-note">${isWish ? "希望の理由" : "備考"} <span class="optional">任意・300文字まで</span></label><textarea id="booking-note" name="note" maxlength="300" rows="3" placeholder="例：明日は出張で早起きなので、この時間に入りたいです。">${escapeHTML(entry?.note || "")}</textarea>${chooseIntent ? intent : isWish || state.settings.priorityBookings ? "" : `<label class="checkbox-label negotiation-choice"><input type="checkbox" name="noNegotiation" ${(isRebooking ? entry?.noNegotiation : booking?.noNegotiation) ? "checked" : ""}><span>時間変更不可</span></label>`}<p class="fine-print">${isWish ? "時刻付きの希望は、重なっている時間にも出せます。時刻未定の希望は自動確定しません。" : "備考と選択内容は、家族みんなに表示されます。"}</p><p class="form-error" id="booking-error" role="alert"></p><button type="submit" class="primary" id="save-booking">${isWish ? "この希望を家族に共有する" : booking ? "この時間に変更する" : "この時間で予約する"}${icon("check")}</button>${isWish ? `<button type="button" class="skip-button" data-action="wish-standby">${isDeferred() ? "通常の順番に戻す" : "入らない/様子見を伝える"}</button>` : ""}${!booking && wish ? '<button type="button" class="cancel-booking" data-action="cancel-wish">希望を取り消す</button>' : !isWish && booking ? '<button type="button" class="cancel-booking" data-action="cancel">この予約を取り消す</button>' : ""}</form>`;
   dialog.querySelector("#save-booking").dataset.timedLabel=dialog.querySelector("#save-booking").textContent.trim();
   bookingInputs.update(entry?.start);
   applyMemberColors(dialog);
@@ -1358,7 +1309,7 @@ dialog.addEventListener("click", async (event) => {
   if (
     action === "cancel" &&
     !busy &&
-    confirm("予約を取り消しますか？予約する順番があなたに戻ります。")
+    confirm("予約を取り消しますか？")
   ) {
     busy = true;
     try {
@@ -1395,6 +1346,8 @@ dialog.addEventListener("change", (event) => {
     if(untimed)untimed.checked=values.has('untimed');
     const negotiation = dialog.querySelector('[name="noNegotiation"]');
     if (negotiation) negotiation.checked = values.has("noNegotiation");
+    const intent = dialog.querySelector('[name="intent"]');
+    if(intent)intent.value=values.get("intent") || "booking";
     dialog.querySelector("#start").value = values.get("start") || "";
     bookingInputs.update();
   }
@@ -1413,7 +1366,8 @@ dialog.addEventListener("submit", async (event) => {
   button.disabled = true;
   try {
     const untimed=form.has('untimed');
-    const result = await api(untimed||dialog.dataset.mode === "wish" ? "wish" : "book", {
+    const wish = untimed || (form.has("intent") ? form.get("intent")==="wish" : dialog.dataset.mode === "wish");
+    const result = await api(wish ? "wish" : "book", {
       day: dialog.dataset.bookingDay,
       start: untimed?null:bookingInputs.selectedStart(),
       duration: Number(form.get("duration")),
@@ -1425,11 +1379,13 @@ dialog.addEventListener("submit", async (event) => {
     dialog.close();
     pendingItem = null;
     notify(
-      untimed ? "使う時間を共有しました。" : dialog.dataset.mode === "wish"
+      untimed ? "使う時間を共有しました。" : wish
         ? result.autoConfirmed
           ? "希望が自動で確定しました。"
           : "希望を共有しました。"
-        : "予約しました。のんびり、いいお湯を。",
+        : result.reservationStatus === "failed" ? "予約を確定できませんでした。空きができると再判定します。"
+        : result.reservationStatus === "pending" ? "順番が決まったら予約を判定します。"
+        : "予約しました。",
     );
     await refresh(true);
   } catch (error) {
@@ -1699,6 +1655,21 @@ async function handleRewardsAction(action, event) {
     notificationEditDirty=false;
     const target = action.slice(4);
     document.querySelector(".account-menu")?.removeAttribute("open");
+    if (target === "summary" || target === "server-admin") {
+      const generation = accountGeneration, view = pageView;
+      const current = () => generation === accountGeneration && view === pageView && dialog.open;
+      dialog.dataset.mode = target;
+      dialog.innerHTML = '<div class="sheet-heading"><h2>読み込み中…</h2><button data-action="close">閉じる</button></div>';
+      if (!dialog.open) dialog.showModal();
+      try {
+        const module = await import("./server-management.js");
+        const open = target === "summary" ? module.openBathSummary : module.openServerManagement;
+        if (current()) await open({dialog,api,escapeHTML,itemName,current});
+      } catch (error) {
+        if (current()) { dialog.close(); notify(error.message); }
+      }
+      return true;
+    }
     if (target === "reserve") {
       pageView = "home";
       await refresh(true);
@@ -1710,7 +1681,7 @@ async function handleRewardsAction(action, event) {
       }
       pendingItem = book?.ticket || ownWish()?.ticket || null;
       openBooking(
-        book || (state.day <= state.today && nextTurn() === me.id)
+        book || state.settings.priorityBookings || (state.day <= state.today && nextTurn() === me.id)
           ? "booking"
           : "wish",
       );

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {createECDH,randomBytes} from 'node:crypto';
-import {createApp} from '../src/app.js';
-import {DEFAULT_SCHEDULE} from '../src/server-settings.js';
+import {createApp} from '../test-support/legacy-schedule.js';
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 const subscription=name=>{const key=createECDH('prime256v1');key.generateKeys();return {endpoint:'https://web.push.apple.com/inflight-'+name,keys:{p256dh:key.getPublicKey().toString('base64url'),auth:randomBytes(16).toString('base64url')}}};
 async function fixture(t,kind,revoke){
  let clock=new Date('2026-11-03T08:00:00+09:00'),hook;

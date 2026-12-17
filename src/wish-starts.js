@@ -81,6 +81,10 @@ export function createWishStarts({
       // prepareDay may confirm a future wish through the ordinary turn path.
       prepareDay(scheduled.day);
       if (slotDate(scheduled.day, scheduled.start) > now() || !hasDraw(scheduled)) continue;
+      if (scheduleForDay(scheduled.day).priorityBookings) {
+        if (!changed.has(scheduled.day)) changed.set(scheduled.day, null);
+        continue;
+      }
       // prepareDay may already have consumed the wish through the ordinary turn path.
       const wish = db
         .prepare("SELECT * FROM wishes WHERE revision=?")

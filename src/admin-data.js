@@ -12,6 +12,7 @@ export function createAdminData({
   db,
   setFamilyPassword,
   getSettings,
+  initialSchedule=DEFAULT_SCHEDULE,
   onNotificationsChanged = () => {},
 }) {
   const config = () =>
@@ -103,6 +104,8 @@ export function createAdminData({
     try {
       for (const table of [
         "unreserved_baths",
+        "bath_summary_membership",
+        "bath_summary_settings",
         "bath_noncompletions",
         "time_selection_jobs",
         "time_selection_receipts",
@@ -156,9 +159,10 @@ export function createAdminData({
         "INSERT INTO family_config(id,access_token,vapid_public,vapid_private) VALUES(1,?,?,?)",
       ).run(accessToken, keys.publicKey, keys.privateKey);
       db.prepare("INSERT INTO reservation_policy(id,ignore_lower_priority_wishes) VALUES(1,1)").run();
+      db.prepare("INSERT INTO bath_summary_settings VALUES(1,1,'[5,6]')").run();
       db.prepare("INSERT INTO schedule_settings VALUES(?,?)").run(
         "0000-01-01",
-        JSON.stringify(DEFAULT_SCHEDULE),
+        JSON.stringify(initialSchedule),
       );
       db.exec(
         "DELETE FROM sqlite_sequence WHERE name='notification_queue'; COMMIT",

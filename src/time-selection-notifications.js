@@ -36,7 +36,7 @@ export function createTimeSelectionNotifications({db,now,scheduleForDay,nightDea
   db.exec(readFileSync(new URL('../migrations/0022_time_selection_notifications.sql',import.meta.url),'utf8'));
   const receipt=job=>!!db.prepare('SELECT 1 FROM time_selection_receipts WHERE endpoint_hash=? AND day=? AND member_id=?').get(hash(job.endpoint),job.day,job.member_id);
   function planFor(day){
-    const deadline=slotDate(day,1440+nightDeadline()).getTime();
+    const deadline=slotDate(day,1440+nightDeadline(day)).getTime();
     const members=db.prepare('SELECT id FROM members WHERE active=1').all().map(m=>m.id);
     const bookings=db.prepare('SELECT b.* FROM bookings b JOIN members m ON m.id=b.member_id WHERE b.day=? AND m.active=1').all(day);
     const wishes=db.prepare('SELECT w.* FROM wishes w JOIN members m ON m.id=w.member_id WHERE w.day=? AND m.active=1').all(day);
@@ -53,7 +53,7 @@ export function createTimeSelectionNotifications({db,now,scheduleForDay,nightDea
     const plan=planFor(day),instant=now().getTime(),demand=planningDemand(plan,instant);
     const eligible=plan.hasUntimed&&instant<plan.expiresAt;
     const reason=eligible?(plan.allReady?'all-ready':demand.requiredMinutes>demand.remainingMinutes?'capacity':null):null;
-    return {day,nightDeadline:nightDeadline(),deadline:new Date(plan.deadline).toISOString(),allReady:plan.allReady,...demand,reason};
+    return {day,nightDeadline:nightDeadline(day),deadline:new Date(plan.deadline).toISOString(),allReady:plan.allReady,...demand,reason};
   }
   function targets(day){
     return db.prepare('SELECT p.endpoint,p.member_id FROM push_subscriptions p JOIN sessions s ON s.token_hash=p.session_hash JOIN members m ON m.id=p.member_id JOIN wishes w ON w.member_id=p.member_id WHERE w.day=? AND w.start IS NULL AND m.active=1 AND s.member_id=p.member_id AND s.expires>? AND NOT EXISTS(SELECT 1 FROM bookings b WHERE b.day=w.day AND b.member_id=w.member_id)').all(day,now().getTime()).filter(sub=>getNotificationPreferences(db,sub.member_id).timeSelectionReminder&&!receipt({...sub,day}));

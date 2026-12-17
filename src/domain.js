@@ -1,6 +1,7 @@
 import { bathCalendar } from "./bath-calendar.js";
 import { randomInt } from "node:crypto";
 import { DEFAULT_SCHEDULE } from "./server-settings.js";
+import { crossesMorningStart } from "../public/booking-inputs.js";
 
 export function japanTime(now = new Date(), schedule = DEFAULT_SCHEDULE) {
   const jst = new Date(now.getTime() + 9 * 3600000);
@@ -48,7 +49,8 @@ export function validateSlot(start, duration, schedule = DEFAULT_SCHEDULE) {
     duration <= schedule.maxDuration &&
     duration <= 1440 &&
     duration % schedule.step === 0 &&
-    start < schedule.bathEnd
+    start < schedule.bathEnd &&
+    !crossesMorningStart(start, duration, schedule.morningStart)
   );
 }
 export function shuffle(ids) {
