@@ -83,6 +83,7 @@ try {
   for(const size of [{width:320,height:568},{width:390,height:844},{width:844,height:390},{width:1280,height:800}]){
    await page.setViewportSize(size);
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'The schedule must fit the viewport');
+   if(size.width===320)assert.ok(await page.locator('.parallel-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth),'Three overlapping plans must fit at 320px');
    await lanes.first().scrollIntoViewIfNeeded();
    await screenshot('schedule-'+size.width);
   }

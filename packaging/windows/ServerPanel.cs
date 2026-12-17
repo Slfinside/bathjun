@@ -96,7 +96,7 @@ internal sealed class PanelForm : Form {
     readonly DateTimePicker autoUpdateTime=Clock();readonly Label updateFeedback=new Label{Width=550,Height=50};
     readonly System.Windows.Forms.Timer autoUpdateTimer=new System.Windows.Forms.Timer{Interval=60000};
     AutomaticUpdatePreferences autoUpdatePreferences=new AutomaticUpdatePreferences();DateTime nextAutoAttempt=DateTime.MinValue;
-    string checkedUpdateDay;AutomaticUpdatePreferences checkedUpdatePreferences;
+    string UpdateReceiptPath(){return Path.Combine(Path.GetDirectoryName(AutomaticUpdatePath()),"automatic-update-check.json");}
     static bool SameUpdateSettings(AutomaticUpdatePreferences first,AutomaticUpdatePreferences other){
         return first!=null&&other!=null&&first.enabled==other.enabled&&first.minute==other.minute&&first.includePrereleases==other.includePrereleases;
     }
@@ -255,9 +255,9 @@ internal sealed class PanelForm : Form {
         };
         box.Controls.Add(saveAutomaticUpdate);box.Controls.Add(updateFeedback);
     }
-    bool SaveAutomaticUpdate(AutomaticUpdatePreferences preferences){
+    bool SaveAutomaticUpdate(AutomaticUpdatePreferences preferences,string path=null){
         try{
-            string path=AutomaticUpdatePath();
+            path=path??AutomaticUpdatePath();
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
@@ -279,7 +279,12 @@ internal sealed class PanelForm : Form {
     void TryAutomaticUpdate(){
         if(closing||!connected||currentPhase!="ready"||updatePreparing||DateTime.UtcNow<nextAutoAttempt)return;
         var preferences=ReadAutomaticUpdate();
-        if(SameUpdateSettings(checkedUpdatePreferences,preferences))preferences.checkedDay=checkedUpdateDay;
+        try{
+            if(File.Exists(UpdateReceiptPath())){
+                var receipt=json.Deserialize<AutomaticUpdatePreferences>(File.ReadAllText(UpdateReceiptPath()));
+                if(SameUpdateSettings(receipt,preferences))preferences.checkedDay=receipt.checkedDay;
+            }
+        }catch{}
         if(preferences.Due(DateTime.UtcNow.AddHours(9))){nextAutoAttempt=DateTime.UtcNow.AddMinutes(15);CheckForUpdates(true);}
     }
     void BuildItems(TabPage page) {
@@ -393,9 +398,9 @@ internal sealed class PanelForm : Form {
             if(available==null){
                 if(!unattended)MessageBox.Show(this,"現在の設定で利用できる新しいバージョンはありません。");
                 else{
-                    checkedUpdateDay=DateTime.UtcNow.AddHours(9).ToString("yyyy-MM-dd");
-                    checkedUpdatePreferences=checkedPreferences;
-                    updateFeedback.Text="最新バージョンを確認しました。";
+                    checkedPreferences.checkedDay=DateTime.UtcNow.AddHours(9).ToString("yyyy-MM-dd");
+                    if(SaveAutomaticUpdate(checkedPreferences,UpdateReceiptPath()))
+                        updateFeedback.Text="最新バージョンを確認しました。";
                 }
                 return;
             }

@@ -73,7 +73,7 @@ export function renderSchedule({state,root,me,slotDate,serverNow,avatar,escapeHT
           const minutes = segment.end - segment.start;
           const pixels = Math.max(3, 132 / Math.min(...entries.map(entry => entry.end - entry.start)));
           return `<div class="timeline-segment parallel-segment" data-min-height="${Math.ceil(minutes*pixels)}">${ruler(segment)}
-            <div class="parallel-scroll"><div class="parallel-plans" data-lanes="${count}" data-minutes="${minutes}" data-height="${Math.ceil(minutes*pixels)}">${entries.map((entry,index)=>`
+            <div class="parallel-scroll" tabindex="0" aria-label="重なる予定"><div class="parallel-plans" data-lanes="${count}" data-minutes="${minutes}" data-height="${Math.ceil(minutes*pixels)}">${entries.map((entry,index)=>`
               <div class="parallel-plan" data-lane="${lanes[index]+1}" data-from="${entry.start-segment.start+1}" data-to="${entry.end-segment.start+1}">${card(entry)}</div>`).join("")}</div></div></div>`;
         }
         const overview =
@@ -87,7 +87,7 @@ export function renderSchedule({state,root,me,slotDate,serverNow,avatar,escapeHT
 }
 export function layoutParallelPlans(root) {
   root.querySelectorAll(".parallel-plans").forEach(node => {
-    node.style.gridTemplateColumns = `repeat(${Number(node.dataset.lanes)}, minmax(108px, 1fr))`;
+    node.style.gridTemplateColumns = `repeat(${Number(node.dataset.lanes)}, minmax(56px, 1fr))`;
     node.style.gridTemplateRows = `repeat(${Number(node.dataset.minutes)}, minmax(0, 1fr))`;
     node.style.height = `${Number(node.dataset.height)}px`;
     node.querySelectorAll(".parallel-plan").forEach(entry => {

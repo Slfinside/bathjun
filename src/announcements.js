@@ -5,7 +5,10 @@ const invalid=message=>{throw Object.assign(Error(message),{status:400})};
 function imageFile(path){
   if(typeof path!=='string'||!path)return null;
   const size=statSync(path).size;if(size>2*1024*1024)invalid('画像は1枚2MBまでです。');
-  const image=readFileSync(path);
+  return imageData(readFileSync(path));
+}
+function imageData(image){
+  if(image.length>2*1024*1024)invalid('画像は1枚2MBまでです。');
   const type=image.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))?'image/png':image[0]===255&&image[1]===216&&image[2]===255?'image/jpeg':null;
   if(!type)invalid('画像はPNGまたはJPEGを選んでください。');
   return {image,type};
@@ -25,7 +28,15 @@ export function createAnnouncements({db,now,onChanged=()=>{}}){
     const pages=body.pages.map(page=>{
       if(!page||typeof page.title!=='string'||!page.title.trim()||page.title.length>100||typeof page.text!=='string'||page.text.length>3000)invalid('各ページのタイトルは100文字、本文は3000文字以内にしてください。');
       const old=previous&&typeof page.id==='string'?db.prepare('SELECT image,image_type AS type FROM announcement_pages WHERE id=? AND announcement_id=?').get(page.id,previous.id):null;
-      const picture=page.removeImage?null:page.imagePath?imageFile(page.imagePath):old?.image?{image:old.image,type:old.type}:null;
+      let picture=old?.image?{image:old.image,type:old.type}:null;
+      if(page.removeImage)picture=null;
+      else if(page.imagePath)picture=imageFile(page.imagePath);
+      else if(page.imageBase64!==undefined){
+        const encoded=page.imageBase64;
+        if(typeof encoded!=="string"||encoded.length>2796204||!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))
+          invalid("画像はPNGまたはJPEGの2MB以内を選んでください。");
+        picture=imageData(Buffer.from(encoded,"base64"));
+      }
       return {...page,picture};
     });
     const announcementId=previous?.id||id(),stamp=now().toISOString();

@@ -549,11 +549,16 @@ export function createApp({
           fail(403, "アプリを開き直してください。");
         if (!(req.headers["content-type"] || "").startsWith("application/json"))
           fail(415, "JSON形式で送信してください。");
+        const uploadsAnnouncement=url.pathname==="/api/server-admin/announcement";
+        if(uploadsAnnouncement){
+          const member=memberFor(req);
+          if(!familyAllowed(req)||!member||!isAdministrator(member.id))fail(403,"管理者権限が必要です。");
+        }
         let chunks = [],
           size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > (url.pathname.startsWith("/api/passkey/") || url.pathname==="/api/server-admin/announcement" ? 131072 : 8192))
+          if (size > (uploadsAnnouncement ? 30*1024*1024 : url.pathname.startsWith("/api/passkey/") ? 65536 : 8192))
             fail(413, "送信データが大きすぎます。");
           chunks.push(chunk);
         }
@@ -806,7 +811,7 @@ export function createApp({
           if(operation==="distribute")return send(200,rewards.distribute(body));
           if(operation==="announcement")return send(200,announcements.save({
             ...body, pages:Array.isArray(body.pages) ? body.pages.map(page=>page&&({
-              id:page.id,title:page.title,text:page.text,removeImage:page.removeImage,
+              id:page.id,title:page.title,text:page.text,removeImage:page.removeImage,imageBase64:page.imageBase64,
             })) : null,
           }));
           if(operation==="announcement-archive")return send(200,announcements.archive(body));

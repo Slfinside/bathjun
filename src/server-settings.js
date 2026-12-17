@@ -237,11 +237,20 @@ export function createServerSettings(db, now, initialSchedule=DEFAULT_SCHEDULE) 
       !db.prepare("SELECT 1 FROM schema_migrations WHERE name=?").get("0026_priority_booking_days")) {
     db.exec("BEGIN IMMEDIATE");
     try {
-      const effectiveDay=nextDay(rawJapanDate(now()));
-      const upcoming=scheduleForDay(effectiveDay);
+      let effectiveDay=nextDay(rawJapanDate(now()));
+      let upcoming=scheduleForDay(effectiveDay);
       if (!upcoming.priorityBookings) {
         const oldDeadline=nightDeadline();
         const oldDefaults=upcoming.bookingCutoff===420&&oldDeadline===120;
+        if (oldDefaults) {
+          const lastMorning=db.prepare(`SELECT MAX(day) AS day FROM (
+            SELECT day,start FROM wishes UNION ALL SELECT day,start FROM bookings
+            ) WHERE day>=? AND start<?`).get(effectiveDay,DEFAULT_SCHEDULE.bookingCutoff).day;
+          if (lastMorning) {
+            effectiveDay=nextDay(lastMorning);
+            upcoming=scheduleForDay(effectiveDay);
+          }
+        }
         const cutoff=oldDefaults ? DEFAULT_SCHEDULE.bookingCutoff : upcoming.bookingCutoff || DEFAULT_SCHEDULE.bookingCutoff;
         const morning=oldDefaults ? DEFAULT_SCHEDULE.morningStart : Math.min(oldDeadline,cutoff-1);
         const rule={...validateSchedule({...upcoming,bookingCutoff:cutoff,morningStart:morning}),

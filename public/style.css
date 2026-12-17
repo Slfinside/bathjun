@@ -2904,6 +2904,29 @@ dialog[data-scroll-fade]::after { opacity: 1; }
   flex-wrap: wrap;
   gap: 3px;
 }
+.parallel-plan {
+  container-type: inline-size;
+}
+@container (max-width: 110px) {
+  .parallel-plan .reservation-time {
+    font-size: 12px;
+  }
+  .parallel-plan .reservation-person strong {
+    font-size: 12px;
+  }
+  .parallel-plan .reservation-person .avatar {
+    display: none;
+  }
+  .parallel-plan .reservation-time span {
+    display: block;
+    line-height: 1;
+  }
+  .parallel-plan .duration,
+  .parallel-plan .tentative-label {
+    font-size: 10px;
+    padding-inline: 2px;
+  }
+}
 .parallel-segment .reservation.tentative {
   border-style: dotted;
 }

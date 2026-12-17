@@ -90,6 +90,7 @@ export async function openServerManagement({ dialog, api, escapeHTML: esc, itemN
   const pageRow = (page = {}) => `<fieldset data-page="${page.id ?? ""}">
     ${input("title","タイトル",page.title,"text",'maxlength="100"')}
     <label>本文<textarea name="text" maxlength="3000">${esc(page.text ?? "")}</textarea></label>
+    <label>画像（PNG・JPEG、2MBまで）<input type="file" name="image" accept="image/png,image/jpeg"></label>
     ${page.hasImage ? checkbox("removeImage","画像を削除",false) : ""}
     <button type="button" data-remove-page>ページを削除</button></fieldset>`;
   dialog.innerHTML = render();
@@ -130,7 +131,7 @@ export async function openServerManagement({ dialog, api, escapeHTML: esc, itemN
       if(current()){editAnnouncement();status.textContent="配信を終了しました。";}
     } catch(error){if(current())status.textContent=error.message;}
   };
-  const request = (name, node, data) => {
+  const request = async (name, node, data) => {
     const number = key => Number(data.get(key)), has = key => data.has(key);
     const clock = key => bookingMinute(data.get(key),0);
     if(name==="settings"){
@@ -156,10 +157,22 @@ export async function openServerManagement({ dialog, api, escapeHTML: esc, itemN
     if(name==="dashboard")return post(name,{fixedDetails:has("fixedDetails"),returnMinutes:number("returnMinutes")});
     if(name==="distribute")return post(name,{recipients:data.getAll("recipients").map(Number),
       kinds:[data.get("kind")],quantity:number("quantity"),requestId:globalThis.crypto?.randomUUID?.() ?? Date.now()+"-"+Math.random().toString(36).slice(2)});
+    const entries=await Promise.all([...pages.children].map(async page=>{
+      const file=page.querySelector('[name="image"]').files[0];
+      if(file?.size>2*1024*1024)throw new Error("画像は1枚2MBまでです。");
+      const entry={id:page.dataset.page||undefined,title:page.querySelector('[name="title"]').value,
+        text:page.querySelector("textarea").value,removeImage:!!page.querySelector('[name="removeImage"]:checked')};
+      if(file&&!entry.removeImage)entry.imageBase64=await new Promise((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(String(reader.result).split(",")[1]);
+        reader.onerror=()=>reject(new Error("画像を読み込めませんでした。"));
+        reader.readAsDataURL(file);
+      });
+      return entry;
+    }));
+    if(!current())return;
     return post(name,{id:data.get("announcement")||undefined,label:data.get("label"),state:data.get("state"),
-      scheduledAt:Date.parse(data.get("scheduledAt")+"+09:00"),
-      pages:[...pages.children].map(page=>({id:page.dataset.page||undefined,title:page.querySelector('[name="title"]').value,
-        text:page.querySelector("textarea").value,removeImage:!!page.querySelector('[name="removeImage"]:checked')}))});
+      scheduledAt:Date.parse(data.get("scheduledAt")+"+09:00"),pages:entries});
   };
   for(const node of dialog.querySelectorAll("[data-server-form]"))node.onsubmit=async event=>{
     event.preventDefault();

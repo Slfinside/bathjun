@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createApp } from "../src/app.js";
 import { validateSlot } from "../src/domain.js";
 import { DEFAULT_SCHEDULE } from "../src/server-settings.js";
+import { createApp as createLegacyApp, DEFAULT_SCHEDULE as LEGACY_SCHEDULE } from "../test-support/legacy-schedule.js";
 
 const day="2026-12-17";
 async function fixture(t,{orderMode="fixed"}={}) {
@@ -68,6 +69,20 @@ test("開始の2時間前ちょうどから予約を保護し、後続の空き�
   assert.deepEqual((await f.state()).bookings.map(result=>result.memberId),[4,2]);
 });
 
+test("上書きされた延長チケット付きの短い予約を空き時間に戻してもチケットを再消費しない",async t=>{
+  const f=await fixture(t);
+  f.app.saveRewardSettings({...f.app.getRewardsAdmin().settings,extensionBlocked:false});
+  f.app.distributeItems({recipients:[4],kinds:["extend"],quantity:1,requestId:"short-extend-fixture"});
+  const gift=(await f.api("state?day="+day,undefined,4)).body.rewards.gifts[0];
+  assert.equal((await f.api("gifts/receive",{id:gift.id},4)).status,200);
+  assert.equal((await f.api("book",{day,start:1200,duration:15,ticket:"extend"},4)).body.reservationStatus,"confirmed");
+  assert.equal((await f.book(1,1200,15)).body.reservationStatus,"confirmed");
+  assert.equal((await f.state()).wishes.find(wish=>wish.memberId===4).duration,15);
+  assert.equal((await f.api("cancel",{day})).status,200);
+  assert.equal((await f.state()).bookings[0].ticket,null);
+  assert.equal(f.app.getRewardsAdmin().members.find(member=>member.id===4).wallet.find(item=>item.kind==="extend").quantity,0);
+});
+
 test("抽選前の予約を保留し、本人の希望は開始時刻まで確定しない",async t=>{
   const f=await fixture(t,{orderMode:"random"});
   assert.equal((await f.book(1,1200)).body.reservationStatus,"pending");
@@ -104,4 +119,42 @@ test("管理者のみ設定を変更でき、ブラウザー経由の権限付�
   settings.members[0].administrator=false;
   f.app.saveServerSettings({...settings,schedule:settings.upcoming});
   assert.equal((await f.api("server-admin/settings")).status,403);
+});
+
+test("管理者は画像付きのお知らせを編集でき、端末上のファイルパスは受け付けない",async t=>{
+  const f=await fixture(t);
+  const imageBase64="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMB/XPZfMoAAAAASUVORK5CYII=";
+  const result=await f.api("server-admin/announcement",{label:"試験",state:"draft",pages:[
+    {title:"画像付き",text:"本文",imageBase64},{title:"画像なし",text:"本文",imagePath:"/__invalid-test-fixture__"},
+  ]});
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.deepEqual(result.body.entries[0].pages.map(page=>page.hasImage),[true,false]);
+  assert.equal((await f.api("server-admin/announcement",{label:"不可",state:"draft",pages:[{title:"試験",text:"本文"}]},2)).status,403);
+});
+
+test("既存の朝の希望を残したまま優先順位制を適用する",async t=>{
+  const directory=mkdtempSync(join(tmpdir(),"bathjun-v22-upgrade-")),database=join(directory,"legacy.sqlite");
+  t.after(()=>rmSync(directory,{recursive:true,force:true}));
+  let clock=new Date("2026-12-16T17:00:00+09:00");
+  const options={database,now:()=>clock,requireFamily:false};
+  const old=createLegacyApp(options);
+  old.saveServerSettings({members:[{name:"既存メンバー",active:true}],schedule:{...LEGACY_SCHEDULE,orderMode:"fixed"}});
+  clock=new Date(day+"T17:00:00+09:00");
+  const server=createServer(old.handle);
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const post=async(path,value,cookie="")=>fetch(`http://127.0.0.1:${server.address().port}/api/${path}`,{
+    method:"POST",headers:{"Content-Type":"application/json",cookie},body:JSON.stringify(value),
+  });
+  try{
+    const login=await post("register",{memberId:1,password:"legacy-password"});
+    const wish=await post("wish",{day:"2026-12-18",start:480,duration:30},login.headers.get("set-cookie").split(";")[0]);
+    assert.equal(wish.status,200,await wish.text());
+  }finally{await new Promise(resolve=>server.close(resolve));old.close();}
+  const upgraded=createApp(options);
+  try{
+    assert.equal(upgraded.getServerSettings().upcoming.bookingCutoff,420);
+    clock=new Date("2026-12-19T12:00:00+09:00");
+    assert.equal(upgraded.getServerSettings().current.bookingCutoff,720);
+    assert.equal(upgraded.getServerSettings().current.priorityBookings,true);
+  }finally{upgraded.close();}
 });

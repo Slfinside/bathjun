@@ -44,7 +44,8 @@ export function createPriorityBookings({ db, now, scheduleForDay, rewards, notif
     const applied = rewards.commitTicket(day, member, ticket, existing);
     for (const other of conflicts) {
       const revision = id();
-      saveRequest.run(day, other.member_id, other.start, other.duration - (other.ticket_extension || 0),
+      const ordinaryDuration = Math.min(other.duration, scheduleForDay(day).maxDuration);
+      saveRequest.run(day, other.member_id, other.start, ordinaryDuration,
         other.note, revision, null, 1, other.automatic);
       removeBooking.run(day, other.member_id);
       notifications.record({ ...other, revision }, "wishUnconfirmed");
@@ -64,6 +65,10 @@ export function createPriorityBookings({ db, now, scheduleForDay, rewards, notif
       const order = reservationOrder(request.day);
       if (order.length && confirm(request, order, options)) return "confirmed";
       if (options.existing || options.beforeSave) return "conflict";
+      const previous = db.prepare("SELECT * FROM wishes WHERE day=? AND member_id=?").get(request.day, request.member_id);
+      if (previous?.reservation_requested && previous.start === request.start && previous.duration === request.duration &&
+          previous.note === request.note && previous.ticket === request.ticket)
+        return order.length ? "failed" : "pending";
       saveRequest.run(request.day, request.member_id, request.start, request.duration, request.note,
         request.revision, request.ticket ?? null, 0, 0);
       if (order.length) notifications.record(request, "wishUnconfirmed");
@@ -85,11 +90,13 @@ export function createPriorityBookings({ db, now, scheduleForDay, rewards, notif
         if ((!requested && !started) || (started && attempted.get(row.revision))) continue;
         if (started) markAttempt.run(row.revision, day, row.member_id, now().toISOString());
         if (!rewards.settings().itemsEnabled) row.ticket = null;
-        const usable = validateSlot(row.start, row.duration, rewards.bookingRule(day, row.member_id, row.ticket));
-        let allowed = usable;
-        if (allowed) {
-          try { rewards.checkTicketSlot(day, row.ticket, row.start, row.duration); }
-          catch (error) { if (!error.status) throw error; allowed = false; }
+        let allowed;
+        try {
+          allowed = validateSlot(row.start, row.duration, rewards.bookingRule(day, row.member_id, row.ticket));
+          if (allowed) rewards.checkTicketSlot(day, row.ticket, row.start, row.duration);
+        } catch (error) {
+          if (!error.status) throw error;
+          allowed = false;
         }
         if (allowed && confirm(row, order, { automatic: true, canDisplace: !started })) continue;
         if (requested) updateFailed.run(row.revision);
