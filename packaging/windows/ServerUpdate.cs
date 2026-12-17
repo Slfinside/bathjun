@@ -11,11 +11,12 @@ using System.Windows.Forms;
 
 internal static class ServerUpdate {
     internal const string ReleaseUrl="https://github.com/Slfinside/bathjun/releases";
+    internal const int StableRevision=65535;
     internal static string InstallRoot {get{return Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(new[]{Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar})).FullName;}}
     internal static string VersionAt(string root){var package=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(File.ReadAllText(Path.Combine(root,"app","package.json")));return Convert.ToString(package["version"]);}
     internal static Version ParseVersion(string value) {
         var match=Regex.Match(value??"","^(\\d+)\\.(\\d+)\\.(\\d+)(?:-(rc|beta)(?:\\.?([0-9]+))?)?$");
-        int major,minor,patch,revision=65535,number=1;
+        int major,minor,patch,revision=StableRevision,number=1;
         if(!match.Success||!int.TryParse(match.Groups[1].Value,out major)||!int.TryParse(match.Groups[2].Value,out minor)||!int.TryParse(match.Groups[3].Value,out patch)||major>65535||minor>65535||patch>65535)throw new InvalidDataException("バージョンを確認できませんでした。");
         string phase=match.Groups[4].Value;
         if(phase.Length>0){

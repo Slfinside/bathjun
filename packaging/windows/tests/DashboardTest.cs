@@ -226,6 +226,8 @@ internal static class DashboardTest {
                     Set(form,"detailedUntil",-1d);
                     if((bool)detailed.GetValue(form,null))throw new Exception("Expired detail view did not revert");
                     type.GetField("ReportUnreserved").SetValue(form,(Action<UnreservedBathReport>)(entry=>{}));
+                    type.GetField("OpenBathSummary").SetValue(form,(Action<string>)(week=>{}));
+                    data.bathSummaryEnabled=true;data.priorityBookings=true;
                     ReportTap(form,type,data);type.GetField("ReportNotBathed").SetValue(form,(Action<DashboardEntry>)(entry=>{}));
                     Set(form,"transition",0d);Set(form,"transitionFrom",0d);Set(form,"transitionTarget",1d);
                     // Sample the transition's real easing path; reversing must not jump.
@@ -240,7 +242,17 @@ internal static class DashboardTest {
                     until=(double)Get(form,"detailedUntil");if(until-elapsed.Elapsed.TotalSeconds<299||until-elapsed.Elapsed.TotalSeconds>300)throw new Exception("Configured timeout ignored");
                     Set(form,"transition",compact?0d:1d);
                     if(!compact)Call(form,"ShowDetails");
-                    using(var bitmap=new Bitmap(size.Width,size.Height)){form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,size));if(!compact){var people=(RectangleF)Get(form,"peopleArea");var schedule=(RectangleF)Get(form,"scheduleArea");if(schedule.Left<people.Right||schedule.Height<people.Height*1.4f)throw new Exception("Detailed schedule is not a tall column on the right");}bitmap.Save(Path.Combine(args[1],"dashboard-"+size.Width+"x"+size.Height+(compact?"-away":"")+".png"));}
+                    using(var bitmap=new Bitmap(size.Width,size.Height)){
+                        form.DrawToBitmap(bitmap,new Rectangle(Point.Empty,size));
+                        if(!compact){var people=(RectangleF)Get(form,"peopleArea");var schedule=(RectangleF)Get(form,"scheduleArea");if(schedule.Left<people.Right||schedule.Height<people.Height*1.4f)throw new Exception("Detailed schedule is not a tall column on the right");}
+                        var reportButton=(RectangleF)Get(form,"unreservedArea");
+                        var summaryButton=(RectangleF)Get(form,"weeklySummaryArea");
+                        var client=new RectangleF(PointF.Empty,size);
+                        foreach(var button in new[]{reportButton,summaryButton})
+                            if(button.Width<65||button.Height<26||!client.Contains(button))throw new Exception("A dashboard action was clipped at "+size);
+                        if(reportButton.IntersectsWith(summaryButton))throw new Exception("Dashboard actions overlap");
+                        bitmap.Save(Path.Combine(args[1],"dashboard-"+size.Width+"x"+size.Height+(compact?"-away":"")+".png"));
+                    }
                     if(size.Width==1280&&size.Height==720){
                         using(var image=new Bitmap(size.Width,size.Height))form.DrawToBitmap(image,new Rectangle(Point.Empty,size));
                         var actualButton=(RectangleF)Get(form,"unreservedArea");if(actualButton.Width<80||actualButton.Height<30||actualButton.Right>size.Width||actualButton.Bottom>size.Height)throw new Exception("Actual bath reporting is missing or outside the dashboard");

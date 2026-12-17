@@ -2,8 +2,9 @@ import { seedTestMembers } from "../test-support/household.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { createApp } from "../src/app.js";
-import { DEFAULT_SCHEDULE, validateSchedule } from "../src/server-settings.js";
+import { createApp } from "../test-support/legacy-schedule.js";
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
+import { validateSchedule } from "../src/server-settings.js";
 async function fixture(t) {
   let now = new Date("2026-10-28T08:00:00+09:00");
   const app = createApp({ now: () => now, requireFamily: false });
@@ -123,6 +124,8 @@ test("時間設定は翌日から反映し、旧範囲の外の予約も新ル�
   const today = (await f.api("state?day=2026-10-29", undefined, first)).body;
   assert.deepEqual(today.settings, {
     ...schedule,
+    morningStart: null,
+    priorityBookings: false,
     dayRollover: 0,
     lotteryTimeRestricted: false,
     orderMode: "random",

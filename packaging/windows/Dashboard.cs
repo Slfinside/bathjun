@@ -15,6 +15,7 @@ public sealed class DashboardReportDay {public string day;public int bathStart,b
 public sealed class UnreservedBathReport {public string day,note,requestId;public int memberId,start,duration;}
 public sealed class DashboardData {
     public string day,now,phase,shareUrl; public int bathStart,bathEnd,reportMinutes=1;
+    public bool bathSummaryEnabled,priorityBookings;
     public DashboardUntimedWish[] untimedWishes;public DashboardReportDay[] reportDays;
     public DashboardEntry[] pendingReports; public DashboardEntry current,next,afterNext; public DashboardEntry[] entries; public DashboardMember[] members; public string[] qr;
 }
@@ -55,8 +56,9 @@ public sealed class DisplaySchedulePreferences {
 internal sealed class DashboardForm : Form {
     public Action<DashboardEntry> Report,ReportNotBathed;
     public Action<UnreservedBathReport> ReportUnreserved;
+    public Action<string> OpenBathSummary;
     readonly List<KeyValuePair<RectangleF,DashboardEntry>> missedAreas=new List<KeyValuePair<RectangleF,DashboardEntry>>(),scheduleReportAreas=new List<KeyValuePair<RectangleF,DashboardEntry>>();
-    RectangleF pendingReportsArea,unreservedArea;
+    RectangleF pendingReportsArea,unreservedArea,weeklySummaryArea;
     readonly List<KeyValuePair<RectangleF,DashboardEntry>> reportAreas=new List<KeyValuePair<RectangleF,DashboardEntry>>();
     float paintScale,paintDx,paintDy;bool reportBusy;
     readonly Action request;
@@ -95,7 +97,8 @@ internal sealed class DashboardForm : Form {
         KeyDown+=delegate(object sender,KeyEventArgs e){if(e.KeyCode==Keys.Escape||e.KeyCode==Keys.F11)Close();};
         // First tap always opens details; the return target only closes from details.
         MouseDown+=delegate(object sender,MouseEventArgs e){
-            if(unreservedArea.Contains(e.Location)){if(!reportBusy)ChooseUnreservedReport();return;}
+            if(weeklySummaryArea.Contains(e.Location)){if(OpenBathSummary!=null)OpenBathSummary(null);return;}
+            if(unreservedArea.Contains(e.Location)){if(!reportBusy)ChooseBathReport();return;}
             foreach(var area in missedAreas)if(area.Key.Contains(e.Location)){if(!reportBusy)ConfirmNotBathed(area.Value);return;}
             foreach(var area in reportAreas)if(area.Key.Contains(e.Location)){if(!reportBusy&&Report!=null){reportBusy=true;Report(area.Value);Invalidate();}return;}
             foreach(var area in scheduleReportAreas)if(area.Key.Contains(e.Location)){if(!reportBusy)ChooseReport(area.Value);return;}
@@ -120,7 +123,11 @@ internal sealed class DashboardForm : Form {
         if(!textFonts.TryGetValue(key,out value)){value=new Font(dashboardTypeface,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel,JapaneseCharset);textFonts.Add(key,value);}
         return value;
     }
-    void Poll(){waiting=true;requestedAt=elapsed.Elapsed.TotalSeconds;request();}
+    void Poll(){
+        var saved=DashboardPreferences.Read();
+        if(saved.fixedDetails!=preferences.fixedDetails||saved.returnMinutes!=preferences.returnMinutes)ApplyPreferences(saved);
+        waiting=true;requestedAt=elapsed.Elapsed.TotalSeconds;request();
+    }
     public void UpdateData(DashboardData value){data=value;serverTime=DateTime.Parse(value.now,CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal);receivedAt=elapsed.Elapsed.TotalSeconds;waiting=false;reportBusy=false;problem="";Invalidate();}
     public void Fail(string message){waiting=false;reportBusy=false;problem=message;Invalidate();}
     static string Time(int minute){return (minute>=2880?"翌々":minute>=1440?"翌":"")+(minute/60%24).ToString("00")+":"+(minute%60).ToString("00");}
@@ -161,9 +168,10 @@ internal sealed class DashboardForm : Form {
         path.AddArc(r.X,r.Y,diameter,diameter,180,90);path.AddArc(r.Right-diameter,r.Y,diameter,diameter,270,90);
         path.AddArc(r.Right-diameter,r.Bottom-diameter,diameter,diameter,0,90);path.AddArc(r.X,r.Bottom-diameter,diameter,diameter,90,90);path.CloseFigure();return path;
     }
-    void Box(Graphics g,RectangleF rect,Color fill,Color border,float radius=20,bool dashed=false) {
+    void Box(Graphics g,RectangleF rect,Color fill,Color border,float radius=20,bool dashed=false,bool dotted=false) {
         using(var path=Rounded(rect,radius))using(var brush=new SolidBrush(fill))using(var pen=new Pen(border,1)) {
             if(dashed)pen.DashStyle=System.Drawing.Drawing2D.DashStyle.Dash;
+            if(dotted)pen.DashStyle=System.Drawing.Drawing2D.DashStyle.Dot;
             g.FillPath(brush,path);g.DrawPath(pen,path);
         }
     }
@@ -194,7 +202,7 @@ internal sealed class DashboardForm : Form {
         using(var brush=new SolidBrush(Ink))using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})g.DrawString(string.IsNullOrEmpty(emoji)?"?":emoji,font,brush,new RectangleF(x,y,diameter,diameter),format);
     }
     protected override void OnPaint(PaintEventArgs e) {
-        base.OnPaint(e);reportAreas.Clear();missedAreas.Clear();scheduleReportAreas.Clear();pendingReportsArea=RectangleF.Empty;unreservedArea=RectangleF.Empty;var g=e.Graphics;g.Clear(Background);
+        base.OnPaint(e);reportAreas.Clear();missedAreas.Clear();scheduleReportAreas.Clear();pendingReportsArea=RectangleF.Empty;unreservedArea=RectangleF.Empty;weeklySummaryArea=RectangleF.Empty;var g=e.Graphics;g.Clear(Background);
         g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         bool portrait=ClientSize.Height>ClientSize.Width;
@@ -235,13 +243,20 @@ internal sealed class DashboardForm : Form {
         var detailedLink=new RectangleF(0,top+detailHeight+20,left,Math.Max(1,height-top-detailHeight-64));
         var link=MixRect(compactLink,detailedLink,(float)transition);
         Reveal(g,link,delegate{Box(g,link,Paper,Line);});
-        int qrSize=(int)Mix(148,Math.Min(196,Math.Max(100,detailedLink.Height-36)));
-        float qrY=link.Y+Math.Max(18,(link.Height-qrSize)/2);
-        DrawQr(g,link.X+18,qrY,qrSize,Muted);
-        WriteFit(g,"家族用リンク",Mix(19,23),12,Green,new RectangleF(link.X+qrSize+36,qrY+qrSize/2-18,Math.Max(1,link.Width-qrSize-54),40),true);
+        int qrSize=(int)Math.Min(link.Width*.41f,Math.Min(168,link.Height-48));
+        qrSize=Math.Max(1,qrSize);
+        float qrY=link.Y+Math.Max(12,(link.Height-qrSize-26)/2);
+        DrawQr(g,link.X+14,qrY,qrSize,Muted);
+        WriteFit(g,"家族用リンク",16,10,Green,new RectangleF(link.X+14,qrY+qrSize+3,qrSize,24),true);
         if(ReportUnreserved!=null&&data!=null&&data.phase=="ready"&&age<=20&&data.members!=null&&data.members.Length>0&&data.reportDays!=null&&data.reportDays.Length>0){
-            var button=new RectangleF(link.X+qrSize+36,qrY+qrSize/2+30,Math.Max(1,link.Width-qrSize-54),40);
-            Box(g,button,Paper,Green,8);WriteFit(g,"予約外の入浴を報告",14,10,Green,new RectangleF(button.X+8,button.Y+8,Math.Max(1,button.Width-16),28),true);unreservedArea=HitArea(button);
+            var buttons=new RectangleF(link.X+qrSize+28,link.Y+18,Math.Max(1,link.Width-qrSize-44),Math.Max(1,link.Height-40));
+            if(data.bathSummaryEnabled&&OpenBathSummary!=null){
+                float half=(buttons.Height-8)/2;
+                var summary=new RectangleF(buttons.X,buttons.Y+half+8,buttons.Width,half);
+                weeklySummaryArea=DrawLinkButton(g,summary,"先週のまとめ");
+                buttons.Height=half;
+            }
+            unreservedArea=DrawLinkButton(g,buttons,"入浴を報告");
         }
         var chart=MixRect(new RectangleF(share.X+18,share.Y+182,share.Width-36,Math.Max(1,share.Height-202)),new RectangleF(share.X+18,share.Y+18,share.Width-36,Math.Max(1,share.Height-36)),(float)transition);
         scheduleArea=chart;
@@ -253,6 +268,11 @@ internal sealed class DashboardForm : Form {
         using(var brush=new SolidBrush(age>20&&data!=null?Orange:Green))g.FillEllipse(brush,1,height-24,6,6);
         Write(g,health+"  ·  最終更新 "+(data==null?"—":serverTime.AddHours(9).ToString("HH:mm:ss")),11,Muted,new RectangleF(14,height-32,width*.59f,24));
         Write(g,usePresence?presence.Status:"",10,Muted,new RectangleF(width*.6f,height-32,width*.4f,24));
+    }
+    RectangleF DrawLinkButton(Graphics g,RectangleF button,string text){
+        Box(g,button,Paper,Green,8);
+        WriteFit(g,text,19,10,Green,new RectangleF(button.X+7,button.Y+(button.Height-24)/2,Math.Max(1,button.Width-14),26),true);
+        return HitArea(button);
     }
     DateTime ServerNow {get{return data==null?DateTime.UtcNow:serverTime.AddSeconds(elapsed.Elapsed.TotalSeconds-receivedAt);}}
     static int MinutesUntil(DateTime target,DateTime now){return (int)Math.Max(0,Math.Ceiling((target-now).TotalMinutes));}
@@ -280,6 +300,18 @@ internal sealed class DashboardForm : Form {
     }
     Form ReportWindow(string title,int height){var form=new Form{Text=title,ClientSize=new Size(580,height),StartPosition=FormStartPosition.CenterParent,BackColor=Background,ForeColor=Ink,Font=Font,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog};form.AutoScaleDimensions=new SizeF(96,96);form.AutoScaleMode=AutoScaleMode.Dpi;new TouchScroll(form);return form;}
     Button ReportChoice(string title,DialogResult result,int top){return new Button{Text=title,DialogResult=result,Location=new Point(22,top),Size=new Size(536,48),BackColor=Paper,ForeColor=Ink,FlatStyle=FlatStyle.Flat};}
+    void ChooseBathReport(){
+        using(var form=ReportWindow("入浴を報告",250)){
+            var reserved=ReportChoice("予約した入浴",DialogResult.Yes,32);
+            reserved.Enabled=data!=null&&data.pendingReports!=null&&data.pendingReports.Length>0;
+            var unreserved=ReportChoice("予約外の入浴",DialogResult.No,94);
+            var close=ReportChoice("閉じる",DialogResult.Cancel,156);
+            form.Controls.AddRange(new Control[]{reserved,unreserved,close});form.CancelButton=close;
+            DialogResult choice=form.ShowDialog(this);
+            if(choice==DialogResult.Yes)ChoosePendingReport();
+            if(choice==DialogResult.No)ChooseUnreservedReport();
+        }
+    }
     void ChooseReport(DashboardEntry entry){
         using(var form=ReportWindow("入浴の報告",300)){
             form.Controls.Add(new Label{Text=entry.day+"分  "+entry.name+"\n"+Time(entry.start)+"〜"+Time(entry.start+entry.duration),Location=new Point(22,18),Size=new Size(536,78)});
@@ -395,7 +427,7 @@ internal sealed class DashboardForm : Form {
     void DrawVerticalSchedule(Graphics g,RectangleF rect,Color fg,double age) {
         Write(g,"スケジュール",16,fg,new RectangleF(rect.X,rect.Y,rect.Width,30),true);
         if(data==null||age>20){Write(g,"更新待ち",13,Muted,new RectangleF(rect.X,rect.Y+42,rect.Width,28));return;}
-        if(age<=20&&(data.pendingReports??new DashboardEntry[0]).Length>0){var button=new RectangleF(rect.Right-130,rect.Y,130,30);Box(g,button,Paper,Line,6);Write(g,"未報告 "+data.pendingReports.Length+"件",11,Green,new RectangleF(button.X+8,button.Y+6,button.Width-12,22),true);pendingReportsArea=HitArea(button);}
+        if(!data.priorityBookings&&age<=20&&(data.pendingReports??new DashboardEntry[0]).Length>0){var button=new RectangleF(rect.Right-130,rect.Y,130,30);Box(g,button,Paper,Line,6);Write(g,"未報告 "+data.pendingReports.Length+"件",11,Green,new RectangleF(button.X+8,button.Y+6,button.Width-12,22),true);pendingReportsArea=HitArea(button);}
         var untimed=data.untimedWishes??new DashboardUntimedWish[0];float untimedHeight=0;
         if(untimed.Length>0){
             Write(g,"時刻未定（使う時間）",11,Muted,new RectangleF(rect.X,rect.Y+29,rect.Width,20));
@@ -408,15 +440,31 @@ internal sealed class DashboardForm : Form {
         var parts=new List<ChartPart>();int end=entries[0].start;
         foreach(var entry in entries){if(entry.start>end){parts.Add(new ChartPart{start=end,end=entry.start,weight=Math.Min(entry.start-end,60)});end=entry.start;}
             int to=entry.start+entry.duration;if(to>end){parts.Add(new ChartPart{start=end,end=to,weight=to-end});end=to;}}
-        var laneEnds=new List<int>();var lanes=new List<int>();foreach(var entry in entries){int lane=0;while(lane<laneEnds.Count&&laneEnds[lane]>entry.start)lane++;if(lane==laneEnds.Count)laneEnds.Add(0);laneEnds[lane]=entry.start+entry.duration;lanes.Add(lane);}
-        float chartTop=rect.Y+43+untimedHeight,chartHeight=Math.Max(1,rect.Height-64-untimedHeight),trackX=rect.X+70,trackWidth=rect.Width-70,laneWidth=trackWidth/Math.Max(1,laneEnds.Count);
+        var lanes=new int[entries.Count];var laneCounts=new int[entries.Count];
+        int first=0;
+        while(first<entries.Count){
+            int groupEnd=entries[first].start+entries[first].duration,index=first;
+            var laneEnds=new List<int>();
+            do{
+                var entry=entries[index];
+                int lane=laneEnds.FindIndex(endMinute=>endMinute<=entry.start);
+                if(lane<0){lane=laneEnds.Count;laneEnds.Add(0);}
+                laneEnds[lane]=entry.start+entry.duration;
+                lanes[index]=lane;groupEnd=Math.Max(groupEnd,laneEnds[lane]);index++;
+            }while(index<entries.Count&&entries[index].start<groupEnd);
+            for(int member=first;member<index;member++)laneCounts[member]=laneEnds.Count;
+            first=index;
+        }
+        float chartTop=rect.Y+43+untimedHeight,chartHeight=Math.Max(1,rect.Height-64-untimedHeight),trackX=rect.X+70,trackWidth=rect.Width-70;
         var ticks=new SortedSet<int>();foreach(var entry in entries){ticks.Add(entry.start);ticks.Add(entry.start+entry.duration);for(int minute=(entry.start/15+1)*15;minute<entry.start+entry.duration;minute+=15)ticks.Add(minute);}
         float last=-100;foreach(int tick in ticks){float lineY=ChartY(tick,parts,chartTop,chartHeight);if(lineY-last>=16){Write(g,Time(tick),11,Muted,new RectangleF(rect.X,lineY-8,68,22));last=lineY;using(var pen=new Pen(Line,1))g.DrawLine(pen,trackX,lineY,rect.Right,lineY);}}
         for(int i=0;i<entries.Count;i++) {
             var entry=entries[i];float y=ChartY(entry.start,parts,chartTop,chartHeight),bottom=ChartY(entry.start+entry.duration,parts,chartTop,chartHeight);
-            bool wish=entry.kind=="希望・未確定",conflict=entry.notBathedAt==null&&entry.overlaps!=null&&entry.overlaps.Length>0;float x=trackX+lanes[i]*laneWidth;
+            bool failed=entry.kind=="失敗した予約",wish=entry.kind=="希望・未確定"||failed;
+            bool conflict=!data.priorityBookings&&entry.notBathedAt==null&&entry.overlaps!=null&&entry.overlaps.Length>0;
+            float laneWidth=trackWidth/laneCounts[i],x=trackX+lanes[i]*laneWidth;
             var bar=new RectangleF(x+2,y+1,Math.Max(1,laneWidth-4),Math.Max(3,bottom-y-2));
-            Box(g,bar,wish?Paper:Color.FromArgb(48,62,38),conflict?Orange:Green,4,wish);
+            Box(g,bar,wish?Paper:Color.FromArgb(48,62,38),conflict?Orange:Green,4,failed||wish&&!data.priorityBookings,wish&&!failed&&data.priorityBookings);
             if(entry.notBathedAt!=null)using(var brush=new System.Drawing.Drawing2D.HatchBrush(System.Drawing.Drawing2D.HatchStyle.ForwardDiagonal,Muted,Color.Transparent))g.FillRectangle(brush,bar);
             if(age<=20&&entry.kind=="予約"&&!entry.archived&&entry.completedAt==null&&entry.notBathedAt==null&&entry.revision!=null&&Instant(entry.startsAt)<=ServerNow)scheduleReportAreas.Add(new KeyValuePair<RectangleF,DashboardEntry>(HitArea(bar),entry));
             if(conflict)foreach(var overlap in entry.overlaps){float a=Math.Max(bar.Top,ChartY(overlap.start,parts,chartTop,chartHeight)),b=Math.Min(bar.Bottom,ChartY(overlap.end,parts,chartTop,chartHeight));if(b>a)using(var brush=new System.Drawing.Drawing2D.HatchBrush(System.Drawing.Drawing2D.HatchStyle.ForwardDiagonal,Color.FromArgb(150,Orange),Color.Transparent))g.FillRectangle(brush,Math.Max(bar.X,bar.Right-10),a,Math.Min(10,bar.Width),b-a);}
@@ -424,7 +472,7 @@ internal sealed class DashboardForm : Form {
                 WriteFit(g,entry.name,Mix(11,14),10,Green,new RectangleF(bar.X+4,bar.Y+2,Math.Max(1,bar.Width-8),20),true);
                 if(bar.Height>=34)WriteFit(g,"予約外・入浴済み",10,8,Green,new RectangleF(bar.X+4,bar.Y+21,Math.Max(1,bar.Width-8),16),false);
             }else if(bar.Height>=18)Write(g,(entry.ticket=="guard"?"◇ ":entry.ticket=="skip"?"↗ ":entry.ticket=="extend"?"＋ ":"")+(entry.notBathedAt!=null?"入っていない · ":entry.completedAt!=null?"完了 · ":"")+entry.name+(entry.automatic!=0&&bar.Height<44?" · 自動予約":""),Mix(11,14),wish?Muted:Green,new RectangleF(bar.X+4,bar.Y+2,Math.Max(1,bar.Width-8),26),true);
-            if(bar.Height>=44&&(wish||entry.automatic!=0))WriteFit(g,(wish?"希望・未確定":"")+(wish&&entry.automatic!=0?" · ":"")+(entry.automatic!=0?"自動予約":""),10,8,wish?Muted:Green,new RectangleF(bar.X+4,bar.Y+27,Math.Max(1,bar.Width-16),18),false);
+            if(bar.Height>=44&&(wish||entry.automatic!=0))WriteFit(g,(wish?entry.kind:"")+(wish&&entry.automatic!=0?" · ":"")+(entry.automatic!=0?"自動予約":""),10,8,wish?Muted:Green,new RectangleF(bar.X+4,bar.Y+27,Math.Max(1,bar.Width-16),18),false);
         }
         foreach(var part in parts)if(part.end-part.start>=120&&part.weight==60){float y=ChartY((part.start+part.end)/2,parts,chartTop,chartHeight);Write(g,"〜",16,Muted,new RectangleF(trackX,y-10,trackWidth,24));}
     }

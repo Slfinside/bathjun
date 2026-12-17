@@ -19,6 +19,7 @@ export function createPanelController({
   path,
   token,
   onGetDashboard,
+  onBathSummary,
   onGetAnnouncements,onSaveAnnouncement,onArchiveAnnouncement,onUpdateStatus,
   onGetRewards,
   onSaveRewardSettings,
@@ -127,6 +128,8 @@ export function createPanelController({
               phase: state.phase,
             },
           });
+        } else if(message.command==="bath-summary/get"){
+          send(socket,{id:message.id,ok:true,bathSummary:await onBathSummary(message.payload ?? {})});
         } else if(message.command==='bath/not-bathed'){await onNotBathed(message.payload);send(socket,{id:message.id,ok:true,dashboard:{...dashboardView(await onGetDashboard()),...dashboardQr(state),phase:state.phase}});
         } else if(message.command==='bath/unreserved'){await onUnreservedBath(message.payload);send(socket,{id:message.id,ok:true,dashboard:{...dashboardView(await onGetDashboard()),...dashboardQr(state),phase:state.phase}});
         } else if (message.command === "settings/get")

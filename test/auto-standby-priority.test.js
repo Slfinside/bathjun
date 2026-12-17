@@ -4,8 +4,8 @@ import {createServer} from 'node:http';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createApp} from '../src/app.js';
-import {DEFAULT_SCHEDULE} from '../src/server-settings.js';
+import {createApp} from '../test-support/legacy-schedule.js';
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 async function fixture(t) {
  const dir=mkdtempSync(join(tmpdir(),'bathjun-standby-')),database=join(dir,'test.sqlite');let clock=new Date('2026-10-27T08:00:00+09:00'),app,server;
  const open=()=>createApp({database,requireFamily:false,now:()=>clock,deliverPush:async()=>{}});

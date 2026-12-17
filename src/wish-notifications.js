@@ -9,6 +9,7 @@ export function createWishNotifications({
   onQueued,
   isClosed,
   currentTurn,
+  usesPriority = () => false,
 }) {
   function record(wish, kind) {
     if(wish.start===null)return;
@@ -76,7 +77,8 @@ export function createWishNotifications({
       if (isClosed()) return;
       const job = db.prepare("SELECT j.*,e.revision,e.day,e.member_id,e.kind,e.start,e.duration,e.displaced,p.subscription_json,p.member_id AS owner,s.expires,m.name,m.active FROM wish_notification_jobs j JOIN wish_outcomes e ON e.id=j.event_id JOIN push_subscriptions p ON p.endpoint=j.endpoint JOIN sessions s ON s.token_hash=p.session_hash JOIN members m ON m.id=e.member_id WHERE j.sent=0 AND j.next_attempt<=? AND j.id=?").get(now().getTime(), queuedJob.id);
       if (!job) continue;
-      const valid = job.displaced
+      const priority = !!db.prepare("SELECT reservation_requested FROM wishes WHERE revision=?").get(job.revision)?.reservation_requested;
+      const valid = job.displaced || priority
         ? true
         : job.kind === "wishConfirmed"
           ? db
@@ -126,12 +128,14 @@ export function createWishNotifications({
           JSON.parse(job.subscription_json),
           {
             title: displaced
-              ? "順番抜かしにより予約が希望へ戻りました"
+              ? usesPriority(job.day) ? "予約が上書きされました" : "順番抜かしにより予約が希望へ戻りました"
               : confirmed
                 ? "事前希望が確定しました ♨"
-                : "事前希望を確定できませんでした",
+              : priority ? "予約を確定できませんでした" : "事前希望を確定できませんでした",
             body: displaced
-              ? `${job.day}の夜：${job.name}さんの${time}から${job.duration}分の予約は、順番抜かしにより事前希望へ戻りました。時間を選び直してください。`
+              ? usesPriority(job.day)
+                ? `${job.day}の${time}から${job.duration}分の予約は上書きされました。空きができると再判定します。`
+                : `${job.day}の夜：${job.name}さんの${time}から${job.duration}分の予約は、順番抜かしにより事前希望へ戻りました。時間を選び直してください。`
               : confirmed
                 ? `${job.day}の夜：${job.name}さんの${time}からの希望を予約として確定しました。`
                 : `${job.day}の夜：${job.name}さんの希望は、ほかの予約・希望との重なりや時刻の条件により確定できませんでした。時間を確認してください。`,

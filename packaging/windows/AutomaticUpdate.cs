@@ -15,13 +15,14 @@ internal sealed class UpdateDownload {public UpdateRelease release;public Update
 internal sealed class UpdateUnavailableException : InvalidOperationException {public UpdateUnavailableException(string message,Exception inner):base(message,inner){}}
 internal static class AutomaticUpdate {
     const long MaximumPackage=256L*1024*1024;
-    internal static UpdateDownload Select(string json,string current,bool portable){
+    internal static UpdateDownload Select(string json,string current,bool portable,bool includePrereleases){
         var releases=new JavaScriptSerializer{MaxJsonLength=4*1024*1024}.Deserialize<UpdateRelease[]>(json);
-        Version installed=ServerUpdate.ParseVersion(current);bool preview=current.Contains("-rc")||current.Contains("-beta");UpdateRelease chosen=null;Version version=installed;
+        UpdateRelease chosen=null;
+        Version version=ServerUpdate.ParseVersion(current);
         foreach(var release in releases??new UpdateRelease[0]){
-            if(release==null||release.draft||(!preview&&release.prerelease)||release.tag_name==null||!release.tag_name.StartsWith("v",StringComparison.Ordinal))continue;
+            if(release==null||release.draft||release.tag_name==null||!release.tag_name.StartsWith("v",StringComparison.Ordinal))continue;
             Version candidate;try{candidate=ServerUpdate.ParseVersion(release.tag_name.Substring(1));}catch(InvalidDataException){continue;}
-            if(!preview&&(release.tag_name.Contains("-rc")||release.tag_name.Contains("-beta")))continue;
+            if(!includePrereleases&&(release.prerelease||candidate.Revision!=ServerUpdate.StableRevision))continue;
             if(candidate>version){chosen=release;version=candidate;}
         }
         if(chosen==null)return null;
@@ -57,7 +58,7 @@ internal static class AutomaticUpdate {
         }
         throw new IOException("更新配布先の転送を確認できませんでした。");
     }
-    internal static UpdateDownload Check(string current,bool portable,CancellationToken cancel){using(var stream=new MemoryStream()){Fetch("https://api.github.com/repos/Slfinside/bathjun/releases?per_page=100",stream,4*1024*1024,null,cancel);return Select(Encoding.UTF8.GetString(stream.ToArray()),current,portable);}}
+    internal static UpdateDownload Check(string current,bool portable,bool includePrereleases,CancellationToken cancel){using(var stream=new MemoryStream()){Fetch("https://api.github.com/repos/Slfinside/bathjun/releases?per_page=100",stream,4*1024*1024,null,cancel);return Select(Encoding.UTF8.GetString(stream.ToArray()),current,portable,includePrereleases);}}
     internal static string Download(UpdateDownload update,string current,Action<int> progress,CancellationToken cancel){
         string folder=Path.Combine(Path.GetTempPath(),"Bathjun-Download-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
         try{
@@ -108,5 +109,6 @@ internal static class AutomaticUpdate {
 
 public sealed class AutomaticUpdatePreferences {
     public bool enabled=true;public int minute=240;public string checkedDay;
+    public bool includePrereleases;
     internal bool Due(DateTime japanNow){return enabled&&minute>=0&&minute<1440&&japanNow.Hour*60+japanNow.Minute>=minute&&checkedDay!=japanNow.ToString("yyyy-MM-dd");}
 }

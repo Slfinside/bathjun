@@ -6,8 +6,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrateCrossBoundaryBookings } from "../src/booking-day-migration.js";
-import { createApp } from "../src/app.js";
-import { DEFAULT_SCHEDULE } from "../src/server-settings.js";
+import { createApp } from "../test-support/legacy-schedule.js";
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 
 async function fixture(t) {
   let clock = new Date("2026-10-31T12:00:00+09:00");

@@ -5,8 +5,8 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
-import {createApp} from '../src/app.js';
-import {DEFAULT_SCHEDULE} from '../src/server-settings.js';
+import {createApp} from '../test-support/legacy-schedule.js';
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 async function fixture(t){
  const directory=mkdtempSync(join(tmpdir(),'bathjun-visits-')),database=join(directory,'test.sqlite');let clock=new Date('2026-11-03T08:00:00+09:00');
  const app=createApp({database,requireFamily:false,now:()=>clock});app.saveServerSettings({members:[{name:'テストA',active:true},{name:'テストB',active:true}],schedule:{...DEFAULT_SCHEDULE,orderMode:'fixed'}});clock=new Date('2026-11-04T08:00:00+09:00');

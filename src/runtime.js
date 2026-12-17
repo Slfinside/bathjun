@@ -12,7 +12,7 @@ export const getRunningApplication=()=>runningApplication;
 export function openApplication(options = {}) {
   const paths = dataPaths();
   mkdirSync(paths.directory, { recursive: true, mode: 0o700 });
-  return createApp({ database: paths.database, ...options });
+  return createApp({ database: paths.database, managementDirectory: paths.directory, ...options });
 }
 export async function startRuntime({
   privateLink = false,

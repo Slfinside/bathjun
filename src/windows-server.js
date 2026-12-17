@@ -57,6 +57,7 @@ try {
       onUnreservedBath:payload=>adminCall(app=>app.reportUnreservedBath(payload)),
       onNotBathed:payload=>adminCall(app=>app.notBathed(payload)),
       onGetDashboard: () => adminCall((app) => app.getDashboard()),
+      onBathSummary: payload => adminCall(app => app.getBathSummary(payload)),
       onGetSettings: () => adminCall((app) => app.getServerSettings()),
       onSaveSettings: (payload) =>
         adminCall((app) => app.saveServerSettings(payload)),

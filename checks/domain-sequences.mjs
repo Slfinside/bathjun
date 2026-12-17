@@ -71,7 +71,7 @@ for(const seed of seeds){
     app.saveRewardSettings({...app.getRewardsAdmin().settings,clientReportEnabled:!!random(2),clientReportMinutes:random(10)+1,dashboardReportMinutes:random(10)+1});
     if(random(4)===0){
      const settings=app.getServerSettings(),step=random(2)?15:30;
-     app.saveServerSettings({members:settings.members,schedule:{...settings.upcoming,step,minDuration:step,maxDuration:[90,120,180][random(3)],bookingCutoff:[0,360,420,480][random(4)]}});
+     app.saveServerSettings({members:settings.members,schedule:{...settings.upcoming,step,minDuration:step,maxDuration:[90,120,180][random(3)],bookingCutoff:[360,420,480,720][random(4)]}});
     }
     path='settings';
    }

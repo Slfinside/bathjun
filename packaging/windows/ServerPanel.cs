@@ -61,9 +61,12 @@ public sealed class PanelOutbox : IDisposable {
     public bool Post(object request){try{return queue.TryAdd(request);}catch(InvalidOperationException){return false;}}
     public void Dispose(){queue.CompleteAdding();}
 }
-public sealed class Member {public int id;public string name;public bool active;}
-public sealed class Schedule {public int bookingCutoff=420;public int lotteryStart,lotteryEnd,minDuration,maxDuration,step;public bool lotteryTimeRestricted;public string orderMode;public int[] fixedOrder;}
-public sealed class Settings {public int nightDeadline=120;public Member[] members;public Schedule current,upcoming;public string effectiveDay;public bool ignoreLowerPriorityWishes;}
+public sealed class Member {public int id;public string name;public bool active,administrator;}
+public sealed class Schedule {public int bookingCutoff=720;public int lotteryStart,lotteryEnd,minDuration,maxDuration,step;public bool lotteryTimeRestricted;public string orderMode;public int[] fixedOrder;}
+public sealed class Settings {public int nightDeadline=120;public Member[] members;public Schedule current,upcoming;public string effectiveDay;public bool ignoreLowerPriorityWishes;public BathSummarySettings bathSummary;}
+public sealed class BathSummarySettings {public bool enabled=true;public int[] excludedDays=new[]{5,6};}
+public sealed class BathSummaryRow {public string day,name;public bool booking,reported,morning;public int count;}
+public sealed class BathSummaryReport {public string week,lastDay,latest;public bool enabled;public BathSummaryRow[] rows,totals;}
 public sealed class ServerState {public string phase,detail,url;public int pid;public bool serverPowerHeld;}
 public sealed class SecurityMember {public int id;public string name;public bool passwordSet;}
 public sealed class SecurityInfo {public bool familyConfigured;public SecurityMember[] members;}
@@ -78,7 +81,7 @@ public sealed class AnnouncementPage {public string id,title,text,imagePath;publ
 public sealed class AnnouncementEntry {public string id,label,state,published_at,created_at;public long? scheduled_at;public int readCount;public AnnouncementPage[] pages;public override string ToString(){return label+" · "+(state=="published"?"配信済み":state=="scheduled"?"予約済み":state=="archived"?"配信終了":"下書き")+" · 確認 "+readCount+"人";}}
 public sealed class AnnouncementsAdmin {public AnnouncementEntry[] entries;}
 public sealed class UpdateReadiness {public bool busy;}
-public sealed class Reply {public string id;public bool ok,show;public string error,notice;public ServerState state;public Settings settings;public SecurityInfo security;public Verification verification;public DashboardData dashboard;public RewardsAdmin rewards;public AnnouncementsAdmin announcements;public UpdateReadiness readiness;}
+public sealed class Reply {public string id;public bool ok,show;public string error,notice;public ServerState state;public Settings settings;public SecurityInfo security;public Verification verification;public DashboardData dashboard;public BathSummaryReport bathSummary;public RewardsAdmin rewards;public AnnouncementsAdmin announcements;public UpdateReadiness readiness;}
 internal sealed class PanelForm : Form {
     readonly ComboBox announcementList=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=550};
     readonly TextBox announcementLabel=new TextBox{Width=550};
@@ -88,9 +91,15 @@ internal sealed class PanelForm : Form {
     readonly Button announcementSave=ActionButton("お知らせを保存・配信"),announcementArchive=ActionButton("配信を終了／予約を取り消す");
     readonly Label announcementFeedback=new Label{Width=550,Height=52};string announcementId,pendingAnnouncement;
     readonly CheckBox autoUpdateEnabled=new CheckBox{Text="自動で更新する（入浴中・開始直前を避ける）",AutoSize=true};
+    readonly CheckBox includePrereleases=new CheckBox{Text="ベータ版のアップデートを受け取る",AutoSize=true};
+    readonly Button saveAutomaticUpdate=ActionButton("自動更新の設定を保存");
     readonly DateTimePicker autoUpdateTime=Clock();readonly Label updateFeedback=new Label{Width=550,Height=50};
     readonly System.Windows.Forms.Timer autoUpdateTimer=new System.Windows.Forms.Timer{Interval=60000};
     AutomaticUpdatePreferences autoUpdatePreferences=new AutomaticUpdatePreferences();DateTime nextAutoAttempt=DateTime.MinValue;
+    string UpdateReceiptPath(){return Path.Combine(Path.GetDirectoryName(AutomaticUpdatePath()),"automatic-update-check.json");}
+    static bool SameUpdateSettings(AutomaticUpdatePreferences first,AutomaticUpdatePreferences other){
+        return first!=null&&other!=null&&first.enabled==other.enabled&&first.minute==other.minute&&first.includePrereleases==other.includePrereleases;
+    }
     TaskCompletionSource<bool> updateReadiness;string readinessRequest;
     readonly JavaScriptSerializer json=new JavaScriptSerializer();
     readonly string pipeName,token;
@@ -102,6 +111,13 @@ internal sealed class PanelForm : Form {
     readonly DataGridView members=new DataGridView();
     readonly TextBox newMemberName=new TextBox();
     readonly Button addMember=ActionButton("メンバーを追加");
+    readonly CheckBox bathSummaryEnabled=new CheckBox{Text="ふろキャン△狩りを有効にする",AutoSize=true};
+    readonly CheckedListBox bathSummaryDays=new CheckedListBox{Width=300,Height=132,CheckOnClick=true};
+    Form bathSummaryWindow;
+    DataGridView bathSummaryRows,bathSummaryTotals;
+    Label bathSummaryPeriod;
+    Button bathSummaryNext;
+    string bathSummaryWeek,pendingBathSummary;
     bool settingsLoaded;
     bool publicMode,updatePreparing;int serverPid;
     readonly CheckedListBox giftTargets=new CheckedListBox{Width=550,Height=130,CheckOnClick=true},giftKinds=new CheckedListBox{Width=550,Height=145,CheckOnClick=true};
@@ -213,20 +229,64 @@ internal sealed class PanelForm : Form {
     }
     void FillAnnouncements(AnnouncementsAdmin data){announcementList.Items.Clear();foreach(var entry in data.entries??new AnnouncementEntry[0])announcementList.Items.Add(entry);LoadAnnouncement(null);announcementFeedback.Text="保存済みのお知らせと配信履歴を表示しています。";}
     string AutomaticUpdatePath(){return Path.Combine(Path.GetDirectoryName(PresencePreferencePath()),"automatic-update.json");}
-    void BuildAutomaticUpdate(FlowLayoutPanel box){
-        try{if(File.Exists(AutomaticUpdatePath()))autoUpdatePreferences=json.Deserialize<AutomaticUpdatePreferences>(File.ReadAllText(AutomaticUpdatePath()));}catch{autoUpdatePreferences=new AutomaticUpdatePreferences{enabled=false};}
-        if(autoUpdatePreferences==null||autoUpdatePreferences.minute<0||autoUpdatePreferences.minute>=1440)autoUpdatePreferences=new AutomaticUpdatePreferences{enabled=false};
-        autoUpdateEnabled.Checked=autoUpdatePreferences.enabled;autoUpdateTime.Value=ToClock(autoUpdatePreferences.minute);box.Controls.Add(autoUpdateEnabled);var row=new FlowLayoutPanel{Width=550,AutoSize=true};row.Controls.Add(new Label{Text="毎日確認する時刻（日本時間）",AutoSize=true});row.Controls.Add(autoUpdateTime);box.Controls.Add(row);
-        var save=ActionButton("自動更新の設定を保存");save.Click+=delegate{autoUpdatePreferences.enabled=autoUpdateEnabled.Checked;autoUpdatePreferences.minute=Minutes(autoUpdateTime);autoUpdatePreferences.checkedDay=null;SaveAutomaticUpdate();updateFeedback.Text="設定を保存しました。入浴中や開始10分前からは更新を見送ります。";};box.Controls.Add(save);box.Controls.Add(updateFeedback);
+    AutomaticUpdatePreferences ReadAutomaticUpdate(){
+        try{
+            if(!File.Exists(AutomaticUpdatePath()))return new AutomaticUpdatePreferences();
+            var preferences=json.Deserialize<AutomaticUpdatePreferences>(File.ReadAllText(AutomaticUpdatePath()));
+            if(preferences!=null&&preferences.minute>=0&&preferences.minute<1440)return preferences;
+        }catch{}
+        return new AutomaticUpdatePreferences{enabled=false};
     }
-    void SaveAutomaticUpdate(){try{Directory.CreateDirectory(Path.GetDirectoryName(AutomaticUpdatePath()));File.WriteAllText(AutomaticUpdatePath(),json.Serialize(autoUpdatePreferences));}catch{updateFeedback.Text="自動更新の設定を保存できませんでした。";}}
+    void BuildAutomaticUpdate(FlowLayoutPanel box){
+        autoUpdatePreferences=ReadAutomaticUpdate();
+        autoUpdateEnabled.Checked=autoUpdatePreferences.enabled;autoUpdateTime.Value=ToClock(autoUpdatePreferences.minute);box.Controls.Add(autoUpdateEnabled);var row=new FlowLayoutPanel{Width=550,AutoSize=true};row.Controls.Add(new Label{Text="毎日確認する時刻（日本時間）",AutoSize=true});row.Controls.Add(autoUpdateTime);box.Controls.Add(row);
+        includePrereleases.Checked=autoUpdatePreferences.includePrereleases;
+        box.Controls.Add(includePrereleases);
+        saveAutomaticUpdate.Click+=delegate{
+            var preferences=new AutomaticUpdatePreferences{
+                enabled=autoUpdateEnabled.Checked,
+                minute=Minutes(autoUpdateTime),
+                includePrereleases=includePrereleases.Checked
+            };
+            if(SaveAutomaticUpdate(preferences)){
+                autoUpdatePreferences=preferences;
+                updateFeedback.Text="設定を保存しました。入浴中や開始10分前からは更新を見送ります。";
+            }
+        };
+        box.Controls.Add(saveAutomaticUpdate);box.Controls.Add(updateFeedback);
+    }
+    bool SaveAutomaticUpdate(AutomaticUpdatePreferences preferences,string path=null){
+        try{
+            path=path??AutomaticUpdatePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                File.WriteAllText(temporary,json.Serialize(preferences));
+                if(File.Exists(path))File.Replace(temporary,path,null);else File.Move(temporary,path);
+            }finally{if(File.Exists(temporary))File.Delete(temporary);}
+            return true;
+        }catch{
+            updateFeedback.Text="自動更新の設定を保存できませんでした。";
+            return false;
+        }
+    }
     async Task<bool> CanAutomaticallyUpdate(){
         if(pendingSave!=null||pendingSecurity!=null||pendingAnnouncement!=null)return false;
         var wait=new TaskCompletionSource<bool>();updateReadiness=wait;readinessRequest=Send("update/status",null);if(readinessRequest==null)return false;
         var completed=await Task.WhenAny(wait.Task,Task.Delay(15000));if(updateReadiness==wait)updateReadiness=null;
         return completed==wait.Task&&await wait.Task;
     }
-    void TryAutomaticUpdate(){if(!closing&&connected&&currentPhase=="ready"&&!updatePreparing&&DateTime.UtcNow>=nextAutoAttempt&&autoUpdatePreferences.Due(DateTime.UtcNow.AddHours(9))){nextAutoAttempt=DateTime.UtcNow.AddMinutes(15);CheckForUpdates(true);}}
+    void TryAutomaticUpdate(){
+        if(closing||!connected||currentPhase!="ready"||updatePreparing||DateTime.UtcNow<nextAutoAttempt)return;
+        var preferences=ReadAutomaticUpdate();
+        try{
+            if(File.Exists(UpdateReceiptPath())){
+                var receipt=json.Deserialize<AutomaticUpdatePreferences>(File.ReadAllText(UpdateReceiptPath()));
+                if(SameUpdateSettings(receipt,preferences))preferences.checkedDay=receipt.checkedDay;
+            }
+        }catch{}
+        if(preferences.Due(DateTime.UtcNow.AddHours(9))){nextAutoAttempt=DateTime.UtcNow.AddMinutes(15);CheckForUpdates(true);}
+    }
     void BuildItems(TabPage page) {
         var box=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};page.Controls.Add(box);
         box.Controls.Add(SectionLabel("機能・入浴報告の設定"));
@@ -325,25 +385,40 @@ internal sealed class PanelForm : Form {
     public void SetPublicMode(bool value){publicMode=value;}
     async void CheckForUpdates(bool unattended=false){
         if(updatePreparing)return;updatePreparing=true;automaticUpdate=new CancellationTokenSource();var cancel=automaticUpdate.Token;string download=null;
+        saveAutomaticUpdate.Enabled=false;
         try{
             if(!connected||currentPhase!="ready"||serverPid<=0)throw new InvalidOperationException("サーバーが稼働状態になってから確認してください。");
             if(unattended&&!await CanAutomaticallyUpdate())return;
             string root=ServerUpdate.InstallRoot,current=ServerUpdate.VersionAt(root);bool portable=!File.Exists(Path.Combine(root,"Uninstall.exe"));
             releases.Text="確認を中止";
-            var available=await Task.Run(()=>AutomaticUpdate.Check(current,portable,cancel));cancel.ThrowIfCancellationRequested();if(closing||IsDisposed)return;
-            if(available==null){if(!unattended)MessageBox.Show(this,"現在のバージョン "+current+" は最新です。");else{autoUpdatePreferences.checkedDay=DateTime.UtcNow.AddHours(9).ToString("yyyy-MM-dd");SaveAutomaticUpdate();updateFeedback.Text="最新バージョンを確認しました。";}return;}
+            var checkedPreferences=ReadAutomaticUpdate();
+            bool receivePrereleases=checkedPreferences.includePrereleases;
+            if(unattended&&!checkedPreferences.enabled)return;
+            var available=await Task.Run(()=>AutomaticUpdate.Check(current,portable,receivePrereleases,cancel));cancel.ThrowIfCancellationRequested();if(closing||IsDisposed)return;
+            if(available==null){
+                if(!unattended)MessageBox.Show(this,"現在の設定で利用できる新しいバージョンはありません。");
+                else{
+                    checkedPreferences.checkedDay=DateTime.UtcNow.AddHours(9).ToString("yyyy-MM-dd");
+                    if(SaveAutomaticUpdate(checkedPreferences,UpdateReceiptPath()))
+                        updateFeedback.Text="最新バージョンを確認しました。";
+                }
+                return;
+            }
             if(!unattended&&MessageBox.Show(this,current+" → "+available.release.tag_name.Substring(1)+" に更新できます。\nダウンロードして更新しますか？\n\n予約データは保持します。ダウンロード中はサーバーを継続し、適用時に一時停止して再起動します。","ふろじゅんの更新",MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return;
             var progress=new Progress<int>(percent=>{if(automaticUpdate!=null&&!cancel.IsCancellationRequested&&releases.Enabled&&!closing&&!IsDisposed)releases.Text="取得中 "+percent+"%（中止）";});
             download=await Task.Run(()=>AutomaticUpdate.Download(available,current,value=>((IProgress<int>)progress).Report(value),cancel));cancel.ThrowIfCancellationRequested();
             if(closing||IsDisposed)return;if(pendingSave!=null||pendingSecurity!=null||pendingAnnouncement!=null)throw new InvalidOperationException("保存中の操作があります。完了後にもう一度更新してください。");
             if(unattended&&!await CanAutomaticallyUpdate()){updateFeedback.Text="入浴予定が近いため、更新を見送りました。";return;}
+            if(!SameUpdateSettings(checkedPreferences,ReadAutomaticUpdate())){
+                updateFeedback.Text="更新設定が変更されたため、最新版を確認し直してください。";return;
+            }
             releases.Enabled=false;releases.Text="更新を準備中…";
             var helper=await Task.Run(()=>ServerUpdate.Stage(download,root,serverPid,publicMode));
             if(dashboard!=null)dashboard.Close();if(Send("stop",null)==null){try{helper.Kill();}catch{}throw new IOException("サーバーを停止できませんでした。もう一度お試しください。");}
         }catch(OperationCanceledException){}
         catch(UpdateUnavailableException error){if(unattended){updateFeedback.Text=error.Message;nextAutoAttempt=DateTime.UtcNow.AddHours(1);}else if(!cancel.IsCancellationRequested&&!closing&&!IsDisposed){try{Process.Start(new ProcessStartInfo(ServerUpdate.ReleaseUrl){UseShellExecute=true});}catch(Exception){MessageBox.Show(this,error.Message+"\n\nブラウザーで次のURLを開いてください。\n"+ServerUpdate.ReleaseUrl,"リリースページ");}}}
         catch(Exception error){if(unattended){updateFeedback.Text=error.Message;nextAutoAttempt=DateTime.UtcNow.AddHours(1);}else if(!cancel.IsCancellationRequested&&!closing&&!IsDisposed)MessageBox.Show(this,error.Message+"\n\n配布ページ："+ServerUpdate.ReleaseUrl,"更新を確認できませんでした");}
-        finally{if(download!=null)try{Directory.Delete(Path.GetDirectoryName(download),true);}catch{}automaticUpdate.Dispose();automaticUpdate=null;updatePreparing=false;if(!closing&&!IsDisposed){releases.Enabled=true;releases.Text="最新版を確認";}}
+        finally{if(download!=null)try{Directory.Delete(Path.GetDirectoryName(download),true);}catch{}automaticUpdate.Dispose();automaticUpdate=null;updatePreparing=false;if(!closing&&!IsDisposed){saveAutomaticUpdate.Enabled=true;releases.Enabled=true;releases.Text="最新版を確認";}}
     }
     async void UpdateServer(){
         if(updatePreparing)return;
@@ -368,7 +443,50 @@ internal sealed class PanelForm : Form {
         }catch(Exception error){MessageBox.Show(this,error.Message,"更新できませんでした");}
         finally{updatePreparing=false;UseWaitCursor=false;}
     }
-    void OpenDashboard(){if(dashboard!=null){dashboard.Activate();return;}try{dashboard=new DashboardForm(()=>Send("dashboard/get",null),presenceEnabled.Checked);dashboard.ApplyPreferences(DashboardPreferences.Read());dashboard.SetDisplaySuppressed(displayService!=null&&displayService.Snapshot.Managed&&!displayService.Snapshot.On);dashboard.Report=entry=>Send("bath/complete",new{memberId=entry.memberId,day=entry.day,revision=entry.revision});dashboard.ReportNotBathed=entry=>Send("bath/not-bathed",new{memberId=entry.memberId,day=entry.day,revision=entry.revision,confirmed=true});dashboard.ReportUnreserved=entry=>Send("bath/unreserved",entry);}catch{MessageBox.Show(this,"ダッシュボードのフォントを読み込めませんでした。アプリを上書きインストールするか、ZIPをすべて展開し直してください。");return;}presenceEnabled.Enabled=false;screen.Enabled=SleepProtectionReady&&OnAC()&&connected&&currentPhase=="ready";dashboard.FormClosed+=delegate{dashboard=null;presenceEnabled.Enabled=true;RenewPower();};dashboard.Show(this);}
+    static DataGridView SummaryGrid(params string[] headings){
+        var grid=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,AllowUserToDeleteRows=false,
+            RowHeadersVisible=false,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill};
+        foreach(string title in headings)grid.Columns.Add("Column"+grid.Columns.Count,title);
+        return grid;
+    }
+    void ShowBathSummary(){
+        if(bathSummaryWindow!=null){bathSummaryWindow.Activate();return;}
+        var window=new Form{Text="先週のまとめ",Size=new Size(640,560),MinimumSize=new Size(475,360),
+            StartPosition=FormStartPosition.CenterParent,AutoScaleMode=AutoScaleMode.Dpi,Font=Font};
+        bathSummaryWindow=window;
+        var content=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(12),ColumnCount=1,RowCount=3};
+        content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        content.RowStyles.Add(new RowStyle(SizeType.Percent,72));
+        content.RowStyles.Add(new RowStyle(SizeType.Percent,28));
+        var navigation=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true};
+        var previous=ActionButton("前の週");bathSummaryNext=ActionButton("次の週");
+        bathSummaryPeriod=new Label{Text="読み込み中…",AutoSize=true,Margin=new Padding(0,16,8,0)};
+        previous.Click+=delegate{ShiftBathSummary(-7);};bathSummaryNext.Click+=delegate{ShiftBathSummary(7);};
+        navigation.Controls.AddRange(new Control[]{previous,bathSummaryPeriod,bathSummaryNext});content.Controls.Add(navigation,0,0);
+        bathSummaryRows=SummaryGrid("日付","利用者","予約","入浴報告","翌朝入浴");
+        bathSummaryTotals=SummaryGrid("利用者","回数");
+        content.Controls.Add(bathSummaryRows,0,1);content.Controls.Add(bathSummaryTotals,0,2);window.Controls.Add(content);
+        window.FormClosed+=delegate{bathSummaryWindow=null;bathSummaryWeek=null;pendingBathSummary=null;};
+        window.Show(dashboard!=null?(Form)dashboard:this);
+        pendingBathSummary=Send("bath-summary/get",null);
+    }
+    void ShiftBathSummary(int days){
+        DateTime week;
+        if(!DateTime.TryParseExact(bathSummaryWeek,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None,out week))return;
+        pendingBathSummary=Send("bath-summary/get",new{week=week.AddDays(days).ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture)});
+    }
+    void FillBathSummary(BathSummaryReport summary){
+        if(bathSummaryWindow==null)return;
+        bathSummaryWeek=summary.week;
+        bathSummaryPeriod.Text=summary.enabled?summary.week+" 〜 "+summary.lastDay:"集計は無効です";
+        bathSummaryNext.Enabled=summary.week!=summary.latest;
+        bathSummaryRows.Rows.Clear();bathSummaryTotals.Rows.Clear();
+        foreach(var row in summary.rows??new BathSummaryRow[0])
+            bathSummaryRows.Rows.Add(row.day,row.name,row.booking?"✓":"",row.reported?"✓":"",row.morning?"✓":"");
+        foreach(var row in summary.totals??new BathSummaryRow[0])bathSummaryTotals.Rows.Add(row.name,row.count);
+    }
+    void OpenDashboard(){if(dashboard!=null){dashboard.Activate();return;}try{dashboard=new DashboardForm(()=>Send("dashboard/get",null),presenceEnabled.Checked);dashboard.ApplyPreferences(DashboardPreferences.Read());dashboard.SetDisplaySuppressed(displayService!=null&&displayService.Snapshot.Managed&&!displayService.Snapshot.On);dashboard.Report=entry=>Send("bath/complete",new{memberId=entry.memberId,day=entry.day,revision=entry.revision});dashboard.ReportNotBathed=entry=>Send("bath/not-bathed",new{memberId=entry.memberId,day=entry.day,revision=entry.revision,confirmed=true});dashboard.ReportUnreserved=entry=>Send("bath/unreserved",entry);dashboard.OpenBathSummary=week=>ShowBathSummary();}catch{MessageBox.Show(this,"ダッシュボードのフォントを読み込めませんでした。アプリを上書きインストールするか、ZIPをすべて展開し直してください。");return;}presenceEnabled.Enabled=false;screen.Enabled=SleepProtectionReady&&OnAC()&&connected&&currentPhase=="ready";dashboard.FormClosed+=delegate{dashboard=null;presenceEnabled.Enabled=true;RenewPower();};dashboard.Show(this);}
     void ShowPowerState(){powerState.Text=SleepProtectionReady?"自動スリープ防止：有効（サーバー終了時に解除）\nAC電源で使ってください。電源ボタン・カバー閉じの手動スリープは防ぎません。":currentPhase!="ready"?"自動スリープ防止：サーバーの起動を待っています。":"自動スリープ防止を有効にできませんでした。\nアプリを更新し直すか、Windowsの電源設定を確認してください。消灯は無効です。";powerState.ForeColor=SleepProtectionReady||currentPhase!="ready"?Color.DarkGreen:Color.Firebrick;}
 
     void ShowPanel(){if(displayService!=null)displayService.RequestOn();TickDisplaySchedule();Show();WindowState=FormWindowState.Normal;Activate();}
@@ -380,7 +498,7 @@ internal sealed class PanelForm : Form {
     void BuildSettings(TabPage page) {
         var box=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};page.Controls.Add(box);
         box.Controls.Add(TextLabel("メンバー（名前・利用するかどうか）",30));
-        members.Size=new Size(550,200);members.AutoGenerateColumns=false;members.AllowUserToAddRows=false;members.AllowUserToDeleteRows=false;members.RowHeadersVisible=false;members.Columns.Add(new DataGridViewTextBoxColumn{Name="Id",Visible=false});members.Columns.Add(new DataGridViewTextBoxColumn{Name="Name",HeaderText="名前",Width=350,MaxInputLength=30});members.Columns.Add(new DataGridViewCheckBoxColumn{Name="Active",HeaderText="利用する",Width=110});box.Controls.Add(members);
+        members.Size=new Size(550,200);members.AutoGenerateColumns=false;members.AllowUserToAddRows=false;members.AllowUserToDeleteRows=false;members.RowHeadersVisible=false;members.Columns.Add(new DataGridViewTextBoxColumn{Name="Id",Visible=false});members.Columns.Add(new DataGridViewTextBoxColumn{Name="Name",HeaderText="名前",Width=310,MaxInputLength=30});members.Columns.Add(new DataGridViewCheckBoxColumn{Name="Active",HeaderText="利用する",Width=90});members.Columns.Add(new DataGridViewCheckBoxColumn{Name="Administrator",HeaderText="管理者",Width=90});box.Controls.Add(members);
         var addRow=new FlowLayoutPanel{Width=550,AutoSize=true};
         addRow.Controls.Add(new Label{Text="追加する名前",AutoSize=true,Margin=new Padding(0,12,8,0)});
         newMemberName.Width=270;newMemberName.MaxLength=30;newMemberName.AccessibleName="追加するメンバー名";newMemberName.Margin=new Padding(0,10,8,0);newMemberName.Enabled=false;addRow.Controls.Add(newMemberName);
@@ -390,10 +508,19 @@ internal sealed class PanelForm : Form {
         box.Controls.Add(TextLabel("名前を入力して「メンバーを追加」→「設定を保存」。使わない人は「利用する」を外します。既存の予約と履歴は残ります。",68));
         ignoreLowerPriorityWishes.Text="下位の人の希望と重なっても自動確定する";ignoreLowerPriorityWishes.AutoSize=true;box.Controls.Add(ignoreLowerPriorityWishes);
         box.Controls.Add(TextLabel("この設定は保存後すぐ反映します。確定済みの予約とは重ねません。終了時刻と次の開始時刻が同じ場合は重複になりません。",64));
-        var boundaryRow=new FlowLayoutPanel{Width=550,AutoSize=true};boundaryRow.Controls.Add(new Label{Text="予約・スタンプの区切り",AutoSize=true,Margin=new Padding(0,7,15,0)});boundaryRow.Controls.Add(bookingCutoff);box.Controls.Add(boundaryRow);
-        box.Controls.Add(TextLabel("「今日」は0:00で切り替わります。区切りが7:00なら、今日の予約は今日7:00〜翌7:00です。抽選・予約はその日の0:00から始められます。",64));
-        var nightRow=new FlowLayoutPanel{Width=550,AutoSize=true};nightRow.Controls.Add(new Label{Text="夜の締め切り（翌日）",AutoSize=true,Margin=new Padding(0,7,15,0)});nightRow.Controls.Add(nightDeadline);box.Controls.Add(nightRow);
-        box.Controls.Add(TextLabel("時刻未定の希望へ、開始時刻を決める通知を送るための目安です。この時刻以降に始まる予定は夜の計算から除きます。保存後すぐ反映し、予約・スタンプの区切りは変更しません。",82));
+        box.Controls.Add(SectionLabel("翌朝の時間帯"));
+        var morningRow=new FlowLayoutPanel{Width=550,AutoSize=true};
+        morningRow.Controls.Add(new Label{Text="開始",AutoSize=true,Margin=new Padding(0,7,8,0)});
+        nightDeadline.AccessibleName="翌朝の開始";morningRow.Controls.Add(nightDeadline);
+        morningRow.Controls.Add(new Label{Text="終了",AutoSize=true,Margin=new Padding(12,7,8,0)});
+        bookingCutoff.AccessibleName="翌朝の終了";morningRow.Controls.Add(bookingCutoff);
+        box.Controls.Add(morningRow);
+        box.Controls.Add(TextLabel("翌朝の開始が夜の締め切り、終了が予約・スタンプの区切りです。「今日」の表示は0:00に切り替わります。",64));
+        box.Controls.Add(SectionLabel("先週のまとめ"));
+        box.Controls.Add(bathSummaryEnabled);
+        bathSummaryDays.Items.AddRange(new object[]{"日曜夜〜月曜朝","月曜夜〜火曜朝","火曜夜〜水曜朝","水曜夜〜木曜朝","木曜夜〜金曜朝","金曜夜〜土曜朝","土曜夜〜日曜朝"});
+        box.Controls.Add(TextLabel("集計から除外する曜日",30));box.Controls.Add(bathSummaryDays);
+        var summaryButton=ActionButton("先週のまとめ");summaryButton.Click+=delegate{ShowBathSummary();};box.Controls.Add(summaryButton);
         drawRestricted.Text="抽選できる時間帯を制限する";drawRestricted.AutoSize=true;drawRestricted.CheckedChanged+=delegate{UpdateDrawControls();};box.Controls.Add(drawRestricted);
         var drawRow=new FlowLayoutPanel{Width=550,AutoSize=true};drawRow.Controls.Add(new Label{Text="抽選",AutoSize=true,Margin=new Padding(0,7,15,0)});drawRow.Controls.Add(drawStart);drawRow.Controls.Add(new Label{Text="〜",AutoSize=true});drawRow.Controls.Add(drawEnd);box.Controls.Add(drawRow);
         var durationRow=new FlowLayoutPanel{Width=550,AutoSize=true};durationRow.Controls.Add(new Label{Text="1回の時間：最小",AutoSize=true,Margin=new Padding(0,7,5,0)});durationRow.Controls.Add(minimum);durationRow.Controls.Add(new Label{Text="〜最大",AutoSize=true});durationRow.Controls.Add(maximum);durationRow.Controls.Add(new Label{Text="分",AutoSize=true});box.Controls.Add(durationRow);
@@ -451,7 +578,10 @@ internal sealed class PanelForm : Form {
     static DateTime ToClock(int minute){return DateTime.Today.AddMinutes(minute%1440);}
     static int Minutes(DateTimePicker picker){return picker.Value.Hour*60+picker.Value.Minute;}
     void FillSettings(Settings settings) {
-        members.Rows.Clear();foreach(var member in settings.members)members.Rows.Add(member.id,member.name,member.active);
+        members.Rows.Clear();foreach(var member in settings.members)members.Rows.Add(member.id,member.name,member.active,member.administrator);
+        var summary=settings.bathSummary??new BathSummarySettings();
+        bathSummaryEnabled.Checked=summary.enabled;
+        for(int day=0;day<7;day++)bathSummaryDays.SetItemChecked(day,Array.IndexOf(summary.excludedDays??new int[0],day)>=0);
         settingsLoaded=true;newMemberName.Enabled=addMember.Enabled=true;
         ignoreLowerPriorityWishes.Checked=settings.ignoreLowerPriorityWishes;
         nightDeadline.Value=ToClock(settings.nightDeadline);
@@ -487,9 +617,9 @@ internal sealed class PanelForm : Form {
         if(!CommitMemberEdits())return;
         if(!string.IsNullOrWhiteSpace(newMemberName.Text)&&!AddMemberFromInput(false))return;
         var rows=new List<object>();
-        foreach(DataGridViewRow row in members.Rows){if(row.IsNewRow)continue;string name=Convert.ToString(row.Cells["Name"].Value);int id=row.Cells["Id"].Value==null?0:Convert.ToInt32(row.Cells["Id"].Value);if(id==0 && string.IsNullOrWhiteSpace(name))continue;rows.Add(new{id=id,name=name,active=Convert.ToBoolean(row.Cells["Active"].Value)});}
+        foreach(DataGridViewRow row in members.Rows){if(row.IsNewRow)continue;string name=Convert.ToString(row.Cells["Name"].Value);int id=row.Cells["Id"].Value==null?0:Convert.ToInt32(row.Cells["Id"].Value);if(id==0 && string.IsNullOrWhiteSpace(name))continue;rows.Add(new{id=id,name=name,active=Convert.ToBoolean(row.Cells["Active"].Value),administrator=Convert.ToBoolean(row.Cells["Administrator"].Value)});}
         var schedule=new Schedule{bookingCutoff=Minutes(bookingCutoff),lotteryTimeRestricted=drawRestricted.Checked,lotteryStart=Minutes(drawStart),lotteryEnd=Minutes(drawEnd),minDuration=(int)minimum.Value,maxDuration=(int)maximum.Value,step=step.SelectedItem==null?5:(int)step.SelectedItem,orderMode=orderMode.SelectedIndex==1?"fixed":"random"};
-        if(pendingSecurity!=null)return;save.Enabled=false;saveState.Text="保存しています…";pendingSave=Send("settings/save",new{members=rows,schedule=schedule,ignoreLowerPriorityWishes=ignoreLowerPriorityWishes.Checked,nightDeadline=Minutes(nightDeadline)});if(pendingSave!=null)saveTimeout.Start();else save.Enabled=true;
+        if(pendingSecurity!=null)return;save.Enabled=false;saveState.Text="保存しています…";pendingSave=Send("settings/save",new{members=rows,schedule=schedule,ignoreLowerPriorityWishes=ignoreLowerPriorityWishes.Checked,nightDeadline=Minutes(nightDeadline),bathSummary=new{enabled=bathSummaryEnabled.Checked,excludedDays=bathSummaryDays.CheckedIndices}});if(pendingSave!=null)saveTimeout.Start();else save.Enabled=true;
     }
     string Send(string command,object payload) {
         string id=Interlocked.Increment(ref sequence).ToString();
@@ -497,7 +627,7 @@ internal sealed class PanelForm : Form {
         saveState.Text="サーバーに送信できませんでした。接続を確認してください。";return null;
     }
     void WriteFailed(Exception error){try{BeginInvoke((MethodInvoker)delegate{if(closing)return;saveTimeout.Stop();pendingSave=null;pendingSecurity=null;securityTimeout.Stop();SetSecurityBusy(false);save.Enabled=connected;saveState.Text="サーバーに送信できませんでした。再起動してください。";});}catch{}}
-    void BeginRead(){reader=new Thread(delegate(){try{pipe=new NamedPipeClientStream(".",pipeName,PipeDirection.InOut,PipeOptions.Asynchronous);pipe.Connect(10000);writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true);var input=new StreamReader(pipe,Encoding.UTF8,false,4096,true);outbox=new PanelOutbox(outgoing=>{writer.WriteLine(outgoing);writer.Flush();},WriteFailed);connected=true;Send("status",null);Send("settings/get",null);Send("security/get",null);Send("items/get",null);Send("announcements/get",null);string line;while((line=input.ReadLine())!=null){var reply=json.Deserialize<Reply>(line);BeginInvoke((MethodInvoker)delegate{if(closing)return;if(reply.show)ShowPanel();if(reply.readiness!=null&&reply.id==readinessRequest&&updateReadiness!=null)updateReadiness.TrySetResult(reply.ok&&!reply.readiness.busy);if(reply.id==pendingAnnouncement&&pendingAnnouncement!=null){pendingAnnouncement=null;announcementSave.Enabled=true;announcementFeedback.Text=reply.ok?"保存しました。":reply.error;}if(reply.announcements!=null)FillAnnouncements(reply.announcements);if(reply.rewards!=null)FillRewards(reply.rewards);if(reply.dashboard!=null&&dashboard!=null)dashboard.UpdateData(reply.dashboard);bool secured=reply.id==pendingSecurity&&pendingSecurity!=null;if(secured){pendingSecurity=null;securityTimeout.Stop();SetSecurityBusy(false);}bool saved=reply.id==pendingSave&&pendingSave!=null;if(saved){pendingSave=null;saveTimeout.Stop();save.Enabled=true;}if(!reply.ok){distributeItems.Enabled=saveRewards.Enabled=true;if(dashboard!=null)dashboard.Fail("データを更新できませんでした");save.Enabled=true;MessageBox.Show(this,reply.error ?? "操作を完了できませんでした。","ふろじゅん");}if(reply.state!=null){currentPhase=reply.state.phase;serverPid=reply.state.pid;serverPowerHeld=reply.state.serverPowerHeld;ShowPowerState();TickDisplaySchedule();status.Text=reply.state.phase=="ready"?"● サーバー稼働中":reply.state.phase=="stopping"?"停止しています…":"準備中";detail.Text=reply.state.detail;link.Text=reply.state.url??"";copy.Enabled=open.Enabled=link.Text.Length>0;screen.Enabled=SleepProtectionReady&&OnAC()&&reply.state.phase=="ready";}if(reply.settings!=null){FillSettings(reply.settings);if(pendingSave!=null||pendingSecurity!=null)save.Enabled=false;}if(reply.security!=null)FillSecurity(reply.security);if(reply.verification!=null)securityState.Text=reply.verification.matches?"入力したパスワードは現在のものと一致しています。":reply.verification.configured?"入力したパスワードは一致しません。新しいものへ変更できます。":"パスワードはまだ設定されていません。";if(reply.notice!=null){securityState.Text=reply.notice;passwordInput.Clear();passwordConfirm.Clear();}if(secured&&!reply.ok)securityState.Text=reply.error;if(saved&&reply.ok){saveState.Text="保存しました。時間の設定は "+reply.settings.effectiveDay+" 分から反映します。";Send("security/get",null);}});}}catch(Exception error){Console.Error.WriteLine("管理画面の接続処理でエラーが発生しました。\n"+error);}finally{connected=false;try{BeginInvoke((MethodInvoker)delegate{canClose=true;Close();});}catch{}}});reader.IsBackground=true;reader.Start();}
+    void BeginRead(){reader=new Thread(delegate(){try{pipe=new NamedPipeClientStream(".",pipeName,PipeDirection.InOut,PipeOptions.Asynchronous);pipe.Connect(10000);writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true);var input=new StreamReader(pipe,Encoding.UTF8,false,4096,true);outbox=new PanelOutbox(outgoing=>{writer.WriteLine(outgoing);writer.Flush();},WriteFailed);connected=true;Send("status",null);Send("settings/get",null);Send("security/get",null);Send("items/get",null);Send("announcements/get",null);string line;while((line=input.ReadLine())!=null){var reply=json.Deserialize<Reply>(line);BeginInvoke((MethodInvoker)delegate{if(closing)return;if(reply.show)ShowPanel();if(reply.readiness!=null&&reply.id==readinessRequest&&updateReadiness!=null)updateReadiness.TrySetResult(reply.ok&&!reply.readiness.busy);if(reply.id==pendingAnnouncement&&pendingAnnouncement!=null){pendingAnnouncement=null;announcementSave.Enabled=true;announcementFeedback.Text=reply.ok?"保存しました。":reply.error;}if(reply.announcements!=null)FillAnnouncements(reply.announcements);if(reply.rewards!=null)FillRewards(reply.rewards);if(reply.bathSummary!=null&&reply.id==pendingBathSummary)FillBathSummary(reply.bathSummary);if(reply.dashboard!=null&&dashboard!=null)dashboard.UpdateData(reply.dashboard);bool secured=reply.id==pendingSecurity&&pendingSecurity!=null;if(secured){pendingSecurity=null;securityTimeout.Stop();SetSecurityBusy(false);}bool saved=reply.id==pendingSave&&pendingSave!=null;if(saved){pendingSave=null;saveTimeout.Stop();save.Enabled=true;}if(!reply.ok){distributeItems.Enabled=saveRewards.Enabled=true;if(dashboard!=null)dashboard.Fail("データを更新できませんでした");save.Enabled=true;MessageBox.Show(this,reply.error ?? "操作を完了できませんでした。","ふろじゅん");}if(reply.state!=null){currentPhase=reply.state.phase;serverPid=reply.state.pid;serverPowerHeld=reply.state.serverPowerHeld;ShowPowerState();TickDisplaySchedule();status.Text=reply.state.phase=="ready"?"● サーバー稼働中":reply.state.phase=="stopping"?"停止しています…":"準備中";detail.Text=reply.state.detail;link.Text=reply.state.url??"";copy.Enabled=open.Enabled=link.Text.Length>0;screen.Enabled=SleepProtectionReady&&OnAC()&&reply.state.phase=="ready";}if(reply.settings!=null){FillSettings(reply.settings);if(pendingSave!=null||pendingSecurity!=null)save.Enabled=false;}if(reply.security!=null)FillSecurity(reply.security);if(reply.verification!=null)securityState.Text=reply.verification.matches?"入力したパスワードは現在のものと一致しています。":reply.verification.configured?"入力したパスワードは一致しません。新しいものへ変更できます。":"パスワードはまだ設定されていません。";if(reply.notice!=null){securityState.Text=reply.notice;passwordInput.Clear();passwordConfirm.Clear();}if(secured&&!reply.ok)securityState.Text=reply.error;if(saved&&reply.ok){saveState.Text="保存しました。時間の設定は "+reply.settings.effectiveDay+" 分から反映します。";Send("security/get",null);}});}}catch(Exception error){Console.Error.WriteLine("管理画面の接続処理でエラーが発生しました。\n"+error);}finally{connected=false;try{BeginInvoke((MethodInvoker)delegate{canClose=true;Close();});}catch{}}});reader.IsBackground=true;reader.Start();}
 }
 internal static class Program {
     [STAThread] static int Main(string[] args){try{try{Console.SetError(new StreamWriter(Console.OpenStandardError(),new UTF8Encoding(false)){AutoFlush=true});}catch{}Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);if(args.Length>0&&args[0]=="--apply-update"){ServerUpdate.Run(args);return 0;}if(args.Length<2)return 0;Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);var panel=new PanelForm(args[0],args[1],Array.IndexOf(args,"--minimized")>=0);panel.SetPublicMode(Array.IndexOf(args,"--public")>=0);Application.Run(panel);return 0;}catch(Exception error){Console.Error.WriteLine("サーバー操作画面を起動できませんでした。\n"+error);return 1;}}

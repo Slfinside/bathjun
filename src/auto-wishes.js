@@ -12,6 +12,7 @@ export function createAutoWishes({
   scheduleForDay,
   onRejected,
   currentTurn,
+  readyPriority,
 }) {
   db.exec(
     readFileSync(
@@ -208,8 +209,11 @@ export function createAutoWishes({
   }
   function dueAt() {
     const today = bathCalendar(now()).today;
-    for (const day of [shiftDay(today, -1), today])
-      if (ready(day, currentTurn(day))) return now().getTime();
+    for (const day of [shiftDay(today, -1), today]) {
+      const rule = scheduleForDay(day);
+      if (slotDate(day, rule.bathEnd) <= now()) continue;
+      if (rule.priorityBookings ? readyPriority(day) : ready(day, currentTurn(day))) return now().getTime();
+    }
     if (
       scheduleForDay(today).orderMode === "fixed" &&
       hasPlans(today) &&

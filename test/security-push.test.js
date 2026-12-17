@@ -2,7 +2,7 @@ import { seedTestMembers } from "../test-support/household.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { request as httpRequest } from "node:http";
-import { createApp } from "../src/app.js";
+import { createApp } from "../test-support/legacy-schedule.js";
 import { createHttpServer } from "../src/http.js";
 import { validateSubscription } from "../src/push.js";
 import { randomBytes, createECDH } from "node:crypto";

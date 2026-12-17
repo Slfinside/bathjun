@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID, randomBytes, createECDH } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { createApp } from "../src/app.js";
-import { DEFAULT_SCHEDULE } from "../src/server-settings.js";
+import { createApp } from "../test-support/legacy-schedule.js";
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 import { weekOf, addDay, weightedFirst } from "../src/rewards.js";
 async function fixture(t, { random = false, deliverPush = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bathjun-reward-")),

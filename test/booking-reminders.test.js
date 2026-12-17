@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {randomBytes,createECDH} from 'node:crypto';
-import {createApp} from '../src/app.js';
-import {DEFAULT_SCHEDULE} from '../src/server-settings.js';
+import {createApp} from '../test-support/legacy-schedule.js';
+import { DEFAULT_SCHEDULE } from "../test-support/legacy-schedule.js";
 const at=time=>new Date('2026-10-28T'+time+'+09:00');
 async function fixture(t) {
  const directory=mkdtempSync(join(tmpdir(),'bathjun-reminder-')),database=join(directory,'test.sqlite');
