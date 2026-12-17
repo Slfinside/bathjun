@@ -440,14 +440,29 @@ internal sealed class DashboardForm : Form {
         var parts=new List<ChartPart>();int end=entries[0].start;
         foreach(var entry in entries){if(entry.start>end){parts.Add(new ChartPart{start=end,end=entry.start,weight=Math.Min(entry.start-end,60)});end=entry.start;}
             int to=entry.start+entry.duration;if(to>end){parts.Add(new ChartPart{start=end,end=to,weight=to-end});end=to;}}
-        var laneEnds=new List<int>();var lanes=new List<int>();foreach(var entry in entries){int lane=0;while(lane<laneEnds.Count&&laneEnds[lane]>entry.start)lane++;if(lane==laneEnds.Count)laneEnds.Add(0);laneEnds[lane]=entry.start+entry.duration;lanes.Add(lane);}
-        float chartTop=rect.Y+43+untimedHeight,chartHeight=Math.Max(1,rect.Height-64-untimedHeight),trackX=rect.X+70,trackWidth=rect.Width-70,laneWidth=trackWidth/Math.Max(1,laneEnds.Count);
+        var lanes=new int[entries.Count];var laneCounts=new int[entries.Count];
+        int first=0;
+        while(first<entries.Count){
+            int groupEnd=entries[first].start+entries[first].duration,index=first;
+            var laneEnds=new List<int>();
+            do{
+                var entry=entries[index];
+                int lane=laneEnds.FindIndex(endMinute=>endMinute<=entry.start);
+                if(lane<0){lane=laneEnds.Count;laneEnds.Add(0);}
+                laneEnds[lane]=entry.start+entry.duration;
+                lanes[index]=lane;groupEnd=Math.Max(groupEnd,laneEnds[lane]);index++;
+            }while(index<entries.Count&&entries[index].start<groupEnd);
+            for(int member=first;member<index;member++)laneCounts[member]=laneEnds.Count;
+            first=index;
+        }
+        float chartTop=rect.Y+43+untimedHeight,chartHeight=Math.Max(1,rect.Height-64-untimedHeight),trackX=rect.X+70,trackWidth=rect.Width-70;
         var ticks=new SortedSet<int>();foreach(var entry in entries){ticks.Add(entry.start);ticks.Add(entry.start+entry.duration);for(int minute=(entry.start/15+1)*15;minute<entry.start+entry.duration;minute+=15)ticks.Add(minute);}
         float last=-100;foreach(int tick in ticks){float lineY=ChartY(tick,parts,chartTop,chartHeight);if(lineY-last>=16){Write(g,Time(tick),11,Muted,new RectangleF(rect.X,lineY-8,68,22));last=lineY;using(var pen=new Pen(Line,1))g.DrawLine(pen,trackX,lineY,rect.Right,lineY);}}
         for(int i=0;i<entries.Count;i++) {
             var entry=entries[i];float y=ChartY(entry.start,parts,chartTop,chartHeight),bottom=ChartY(entry.start+entry.duration,parts,chartTop,chartHeight);
             bool failed=entry.kind=="失敗した予約",wish=entry.kind=="希望・未確定"||failed;
-            bool conflict=!data.priorityBookings&&entry.notBathedAt==null&&entry.overlaps!=null&&entry.overlaps.Length>0;float x=trackX+lanes[i]*laneWidth;
+            bool conflict=!data.priorityBookings&&entry.notBathedAt==null&&entry.overlaps!=null&&entry.overlaps.Length>0;
+            float laneWidth=trackWidth/laneCounts[i],x=trackX+lanes[i]*laneWidth;
             var bar=new RectangleF(x+2,y+1,Math.Max(1,laneWidth-4),Math.Max(3,bottom-y-2));
             Box(g,bar,wish?Paper:Color.FromArgb(48,62,38),conflict?Orange:Green,4,failed||wish&&!data.priorityBookings,wish&&!failed&&data.priorityBookings);
             if(entry.notBathedAt!=null)using(var brush=new System.Drawing.Drawing2D.HatchBrush(System.Drawing.Drawing2D.HatchStyle.ForwardDiagonal,Muted,Color.Transparent))g.FillRectangle(brush,bar);
